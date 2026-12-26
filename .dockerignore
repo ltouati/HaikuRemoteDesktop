@@ -1,0 +1,11 @@
+.git
+.github
+.idea
+build
+build2
+build-hpkg
+build-haiku
+cmake-build*
+src/UserlandServer/node_modules
+web
+*.hpkg

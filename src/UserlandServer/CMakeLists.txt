@@ -51,13 +51,13 @@ add_custom_target(npm_dependencies ALL
 add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/messages.js
         COMMAND node ${CMAKE_CURRENT_SOURCE_DIR}/node_modules/protobufjs-cli/bin/pbjs -t static-module -w closure -o ${CMAKE_CURRENT_BINARY_DIR}/messages.js ${CMAKE_CURRENT_SOURCE_DIR}/messages.proto
-        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/messages.proto
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/messages.proto "${CMAKE_CURRENT_SOURCE_DIR}/node_modules/.install-stamp"
         COMMENT "Generating messages.js from messages.proto into build dir"
 )
 add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/style.css
         COMMAND node ${CMAKE_CURRENT_SOURCE_DIR}/node_modules/tailwindcss/lib/cli.js -i ${CMAKE_CURRENT_SOURCE_DIR}/input.css -o ${CMAKE_CURRENT_BINARY_DIR}/style.css
-        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/input.css ${CMAKE_CURRENT_SOURCE_DIR}/tailwind.config.js ${CMAKE_CURRENT_SOURCE_DIR}/index.html
+        DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/input.css ${CMAKE_CURRENT_SOURCE_DIR}/tailwind.config.js ${CMAKE_CURRENT_SOURCE_DIR}/index.html "${CMAKE_CURRENT_SOURCE_DIR}/node_modules/.install-stamp"
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
         COMMENT "Generating style.css from input.css"
 )
