@@ -41,6 +41,7 @@ public:
         fForceNextKeyframe = 0;
         fCaptureIdleSleeping = 0;
         fInputActive = 0;
+        fLastKmsRestartTime = 0;
         fCaptureSem = create_sem(0, "CaptureSignal");
     }
 
@@ -145,6 +146,11 @@ public:
                 break;
             case MSG_KMS_RESIZE:
                 if (fCapturing) {
+                    bigtime_t now = system_time();
+                    if (now - fLastKmsRestartTime < 500000) {
+                        snooze(500000);
+                    }
+                    fLastKmsRestartTime = system_time();
                     printf("KMS Resize / Encoder Recovery: Restarting Capture\n");
                     _StartCapture();
                 }
@@ -315,6 +321,7 @@ private:
     int32 fForceNextKeyframe;
     int32 fCaptureIdleSleeping;
     int32 fInputActive;
+    bigtime_t fLastKmsRestartTime;
     AdaptiveFramePacer fFramePacer;
     sem_id fCaptureSem;
 

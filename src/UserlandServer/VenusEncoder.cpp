@@ -538,8 +538,8 @@ VenusEncoder::Init(int width, int height, int32 bitrateKbps, int32 fps,
     fHeight = height;
     fEncWidth = encW;
     fEncHeight = encH;
-    fActualWidth = width;
-    fActualHeight = height;
+    fActualWidth = 0;
+    fActualHeight = 0;
     fBitrateKbps = bitrateKbps;
     fFps = fps;
     fCodecId = codecId;
@@ -686,9 +686,16 @@ VenusEncoder::Encode(const uint8 *rgbBits, int32 stride, int64 pts,
     }
 
     if (fUsesKmsCapture && rsp.src_width > 0 && rsp.src_height > 0) {
-        fActualWidth = (int32)rsp.src_width;
-        fActualHeight = (int32)rsp.src_height;
-        if (fActualWidth != fWidth || fActualHeight != fHeight) {
+        int32 newW = (int32)rsp.src_width;
+        int32 newH = (int32)rsp.src_height;
+        if (fActualWidth == 0 || fActualHeight == 0) {
+            // First KMS frame: record physical scanout dimensions without triggering
+            // a spurious resize loop when logical BScreen mode differs from eDP scanout.
+            fActualWidth = newW;
+            fActualHeight = newH;
+        } else if (newW != fActualWidth || newH != fActualHeight) {
+            fActualWidth = newW;
+            fActualHeight = newH;
             return VENUS_ENC_RESIZE;
         }
     }
