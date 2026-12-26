@@ -1140,10 +1140,67 @@
 
         function webCodecsStringFor(codec) {
             if (codec === "vp8") return "vp8";
-            if (codec === "vp9") return "vp09.00.41.08";
+            if (codec === "vp9") return "vp09.00.51.08";
             if (codec === "av1") return "av01.0.08M.08";
             if (codec === "hevc") return "hev1.1.6.L120.90";
             return null;
+        }
+
+        let awaitingKeyframe = true;
+        let lastDecoderRecoveryAt = 0;
+
+        function createWebCodecsDecoder(codec) {
+            if (decoder) {
+                try { decoder.close(); } catch (e) { }
+                decoder = null;
+            }
+            decoderConfigured = false;
+            activeAvcCodec = null;
+            awaitingKeyframe = true;
+
+            decoder = new VideoDecoder({
+                output: (frame) => {
+                    if (canvas.width > 0 && canvas.height > 0) {
+                        ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+                        frameCounter++;
+                    }
+                    frame.close();
+                },
+                error: (e) => {
+                    console.error("WebCodecs Decoder Error:", e);
+                    recoverVideoDecoder();
+                }
+            });
+
+            // For H.264, defer configure() to the first keyframe so we read the exact SPS profile/level
+            if (codec !== "h264") {
+                const wcStr = webCodecsStringFor(codec);
+                if (wcStr) {
+                    decoder.configure({
+                        codec: wcStr,
+                        codedWidth: window.width,
+                        codedHeight: window.height,
+                        optimizeForLatency: true
+                    });
+                    decoderConfigured = true;
+                }
+            }
+        }
+
+        function recoverVideoDecoder() {
+            const now = Date.now();
+            if (now - lastDecoderRecoveryAt < 1500) {
+                decoderConfigured = false;
+                awaitingKeyframe = true;
+                return;
+            }
+            lastDecoderRecoveryAt = now;
+            if (serverCodec) {
+                createWebCodecsDecoder(serverCodec);
+            }
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                sendQualityChange(true);
+            }
         }
 
         function initMediaSource(codec, backend) {
@@ -1182,34 +1239,7 @@
                 canvas.width = window.width;
                 canvas.height = window.height;
                 updateFit(false);
-
-                decoder = new VideoDecoder({
-                    output: (frame) => {
-                        if (canvas.width > 0 && canvas.height > 0) {
-                            ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
-                            frameCounter++;
-                        }
-                        frame.close();
-                    },
-                    error: (e) => {
-                        console.error("WebCodecs Decoder Error:", e);
-                        decoderConfigured = false;
-                    }
-                });
-
-                // For H.264, defer configure() to the first keyframe so we read the exact SPS profile/level
-                if (codec !== "h264") {
-                    const wcStr = webCodecsStringFor(codec);
-                    if (wcStr) {
-                        decoder.configure({
-                            codec: wcStr,
-                            codedWidth: window.width,
-                            codedHeight: window.height,
-                            optimizeForLatency: true
-                        });
-                        decoderConfigured = true;
-                    }
-                }
+                createWebCodecsDecoder(codec);
                 return;
             }
 
@@ -1348,7 +1378,11 @@
 
                     // WebCodecs Low-Latency Path (H.264 / VP8 / VP9 / AV1 / HEVC)
                     if (decoder) {
-                        if (frameCount === 0 && !isKey) return; // Wait for keyframe
+                        if (decoder.state === "closed") {
+                            recoverVideoDecoder();
+                            return;
+                        }
+                        if ((frameCount === 0 || awaitingKeyframe) && !isKey) return; // Wait for keyframe
 
                         if (serverCodec === "h264" && isKey) {
                             const avcStr = parseH264CodecString(packet);
@@ -1366,9 +1400,12 @@
                         }
                         if (!decoderConfigured) return;
 
+                        if (isKey) awaitingKeyframe = false;
                         frameCount++;
                         if (startTime === 0) startTime = Date.now();
                         let timecode = Math.floor(Date.now() - startTime);
+                        if (timecode <= lastTimecode) timecode = lastTimecode + 1;
+                        lastTimecode = timecode;
 
                         try {
                             decoder.decode(new EncodedVideoChunk({
@@ -1378,6 +1415,7 @@
                             }));
                         } catch (e) {
                             console.error("Decode Error", e);
+                            recoverVideoDecoder();
                         }
                         return;
                     }

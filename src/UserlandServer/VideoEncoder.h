@@ -48,6 +48,7 @@ public:
 
 private:
     void _Cleanup();
+    void _ApplyPendingReconfig();
 
     // Unified single-pass AVX2 BGRA32 -> I420 converter
     static void _RGBToYUV420Planes(const uint8 *rgb, int32 stride,
@@ -84,6 +85,8 @@ private:
     int32 fFps;
     int32 fEncWidth;
     int32 fEncHeight;
+    int32 fPendingBitrateKbps;
+    int32 fPendingFps;
 
     BString fCodecName;
 };

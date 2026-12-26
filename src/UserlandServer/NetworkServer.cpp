@@ -227,8 +227,8 @@ NetworkServer::_EnqueueClientLocked(ClientState *client,
     if (!client || client->closing || !frameData || frameData->empty())
         return;
 
-    static constexpr size_t kMaxDeltaPending = 4;
-    static constexpr size_t kMaxTotalPending = 16;
+    static constexpr size_t kMaxDeltaPending = 12;
+    static constexpr size_t kMaxTotalPending = 24;
 
     if (!critical) {
         // Drop stale delta frames for slow clients rather than building latency

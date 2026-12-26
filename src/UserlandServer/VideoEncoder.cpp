@@ -29,6 +29,8 @@ VideoEncoder::VideoEncoder()
       fFps(30),
       fEncWidth(0),
       fEncHeight(0),
+      fPendingBitrateKbps(0),
+      fPendingFps(0),
       fCodecName("h264") {
     memset(&fCodec, 0, sizeof(fCodec));
     memset(&fX264Param, 0, sizeof(fX264Param));
@@ -69,6 +71,8 @@ VideoEncoder::_Cleanup() {
     fPendingResize = false;
     fPendingWidth = 0;
     fPendingHeight = 0;
+    atomic_set(&fPendingBitrateKbps, 0);
+    atomic_set(&fPendingFps, 0);
     fChangeDetector.Reset();
 }
 
@@ -154,19 +158,26 @@ VideoEncoder::Init(const int width, const int height, int32 bitrateKbps,
     }
 
     system_info sysInfo;
-    uint32 threads = 4;
+    uint32 threads = 2;
     if (get_system_info(&sysInfo) == B_OK && sysInfo.cpu_count > 0) {
         threads = sysInfo.cpu_count;
-        if (threads > 8) threads = 8;
+        if (threads > 4) threads = 4;
     }
 
     fVpxCfg.g_w = width;
     fVpxCfg.g_h = height;
+    fVpxCfg.rc_end_usage = VPX_CBR;
     fVpxCfg.rc_target_bitrate = bitrateKbps;
+    fVpxCfg.rc_buf_initial_sz = 500;
+    fVpxCfg.rc_buf_optimal_sz = 600;
+    fVpxCfg.rc_buf_sz = 1000;
     fVpxCfg.g_timebase.num = 1;
     fVpxCfg.g_timebase.den = fFps;
     fVpxCfg.g_threads = threads;
     fVpxCfg.g_lag_in_frames = 0;
+    fVpxCfg.g_error_resilient = VPX_ERROR_RESILIENT_DEFAULT;
+    fVpxCfg.kf_mode = VPX_KF_AUTO;
+    fVpxCfg.kf_max_dist = fFps * 5;
 
     if (vpx_codec_enc_init(&fCodec, iface, &fVpxCfg, 0)) {
         fprintf(stderr, "Failed to init codec: %s\n", vpx_codec_error(&fCodec));
@@ -181,6 +192,18 @@ VideoEncoder::Init(const int width, const int height, int32 bitrateKbps,
         vpx_codec_control(&fCodec, VP8E_SET_TOKEN_PARTITIONS, 2);
     } else {
         vpx_codec_control(&fCodec, VP8E_SET_CPUUSED, 8);
+#ifdef VP9E_SET_TILE_COLUMNS
+        vpx_codec_control(&fCodec, VP9E_SET_TILE_COLUMNS, 2);
+#endif
+#ifdef VP9E_SET_ROW_MT
+        vpx_codec_control(&fCodec, VP9E_SET_ROW_MT, 1);
+#endif
+#ifdef VP9E_SET_AQ_MODE
+        vpx_codec_control(&fCodec, VP9E_SET_AQ_MODE, 3);
+#endif
+#ifdef VP9E_SET_FRAME_PARALLEL_DECODING
+        vpx_codec_control(&fCodec, VP9E_SET_FRAME_PARALLEL_DECODING, 1);
+#endif
     }
 
     fVpxImg = vpx_img_alloc(nullptr, VPX_IMG_FMT_I420, width, height, 1);
@@ -199,7 +222,31 @@ VideoEncoder::Init(const int width, const int height, int32 bitrateKbps,
 
 void
 VideoEncoder::SetBitrate(int32 kbps) {
+    if (kbps < 250) kbps = 250;
+    atomic_set(&fPendingBitrateKbps, kbps);
+}
+
+void
+VideoEncoder::SetFps(int32 fps) {
+    if (fps < 1) fps = 1;
+    if (fps > 120) fps = 120;
+    atomic_set(&fPendingFps, fps);
+}
+
+void
+VideoEncoder::_ApplyPendingReconfig() {
     if (!fInitialized) return;
+
+    int32 newFps = atomic_get_and_set(&fPendingFps, 0);
+    if (newFps > 0 && newFps != fFps) {
+        fFps = newFps;
+        if (fUseVenus) {
+            fVenusEncoder.SetFps(fFps);
+        }
+    }
+
+    int32 kbps = atomic_get_and_set(&fPendingBitrateKbps, 0);
+    if (kbps <= 0) return;
 
     if (fUseVenus) {
         fVenusEncoder.SetBitrate(kbps);
@@ -214,21 +261,11 @@ VideoEncoder::SetBitrate(int32 kbps) {
         return;
     }
 
-    fVpxCfg.rc_target_bitrate = kbps;
-    if (const vpx_codec_err_t res = vpx_codec_enc_config_set(&fCodec, &fVpxCfg)) {
-        fprintf(stderr, "Failed to update bitrate: %s\n", vpx_codec_err_to_string(res));
-    }
-}
-
-void
-VideoEncoder::SetFps(int32 fps) {
-    if (fps < 1) fps = 1;
-    if (fps > 120) fps = 120;
-    fFps = fps;
-    if (!fInitialized) return;
-
-    if (fUseVenus) {
-        fVenusEncoder.SetFps(fps);
+    if (fCodec.iface != nullptr) {
+        fVpxCfg.rc_target_bitrate = kbps;
+        if (const vpx_codec_err_t res = vpx_codec_enc_config_set(&fCodec, &fVpxCfg)) {
+            fprintf(stderr, "Failed to update bitrate: %s\n", vpx_codec_err_to_string(res));
+        }
     }
 }
 
@@ -259,6 +296,8 @@ VideoEncoder::Encode(const uint8 *bits, int32 stride, int64 pts, const bool forc
     fPendingResize = false;
 
     if (!fInitialized) return B_NO_INIT;
+
+    _ApplyPendingReconfig();
 
     // Skip RGB->YUV420 conversion, SHM upload, and encoding on static frames
     // (KMS capture does its own frame-sequence skip on the host GPU side).
