@@ -285,6 +285,25 @@
                         <option value="ctrl_as_cmd">PC Muscle (Ctrl→Cmd)</option>
                     </select>
                 </div>
+
+                <!-- Audio Streaming (Opus) -->
+                <div class="space-y-2 pt-2 border-t border-zinc-800/80">
+                    <div class="flex items-center justify-between">
+                        <label class="flex items-center gap-2 cursor-pointer">
+                            <input type="checkbox" id="opt-audio-enable" onchange="toggleAudio()"
+                                class="accent-indigo-500 w-4 h-4 cursor-pointer" />
+                            <span class="text-sm font-medium text-zinc-200">Stream Audio</span>
+                        </label>
+                        <span id="audio-status-badge" class="text-[11px] font-mono text-zinc-500">Muted</span>
+                    </div>
+                    <div class="flex items-center gap-2 text-xs">
+                        <span class="text-zinc-400">Vol</span>
+                        <input type="range" id="opt-audio-volume" min="0" max="100" step="5" value="80"
+                            oninput="updateAudioVolume()"
+                            class="flex-1 accent-indigo-500 cursor-pointer" />
+                        <span id="opt-audio-vol-label" class="text-zinc-300 font-mono w-8 text-right">80%</span>
+                    </div>
+                </div>
             </div>
 
             <!-- Quick Keys -->
@@ -1138,6 +1157,156 @@
             return "avc1.42E02A"; // Constrained Baseline Level 4.2 fallback
         }
 
+        // --- Opus Audio Streaming (WebCodecs AudioDecoder + Web Audio API) ---
+        function isAudioPacket(raw) {
+            if (!raw || raw.length <= 5) return false;
+            const n = raw.length;
+            return raw[0] === 0x02 &&
+                raw[n - 4] === 0xA0 &&
+                raw[n - 3] === 0xD1 &&
+                raw[n - 2] === 0x0F &&
+                raw[n - 1] === 0xF0;
+        }
+
+        let audioCtx = null;
+        let audioGain = null;
+        let audioDecoder = null;
+        let audioNextPlayTime = 0;
+        let audioTimestampUs = 0;
+
+        function updateAudioVolume() {
+            const slider = document.getElementById('opt-audio-volume');
+            const label = document.getElementById('opt-audio-vol-label');
+            const vol = slider ? parseInt(slider.value, 10) : 80;
+            if (label) label.textContent = `${vol}%`;
+            if (audioGain && audioCtx) {
+                audioGain.gain.setValueAtTime(vol / 100.0, audioCtx.currentTime);
+            }
+        }
+
+        function stopAudioPlayback() {
+            if (audioDecoder) {
+                try { audioDecoder.close(); } catch (e) { }
+                audioDecoder = null;
+            }
+            audioNextPlayTime = 0;
+            audioTimestampUs = 0;
+            const badge = document.getElementById('audio-status-badge');
+            if (badge) badge.textContent = 'Muted';
+        }
+
+        function startAudioPlayback() {
+            if (!('AudioDecoder' in window)) {
+                showToast('WebCodecs AudioDecoder not supported in this browser');
+                const cb = document.getElementById('opt-audio-enable');
+                if (cb) cb.checked = false;
+                return false;
+            }
+
+            if (!audioCtx) {
+                const AudioCtx = window.AudioContext || window.webkitAudioContext;
+                audioCtx = new AudioCtx({ sampleRate: 48000, latencyHint: 'interactive' });
+                audioGain = audioCtx.createGain();
+                audioGain.connect(audioCtx.destination);
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume().catch(() => { });
+            }
+            updateAudioVolume();
+
+            if (audioDecoder) {
+                try { audioDecoder.close(); } catch (e) { }
+            }
+            audioNextPlayTime = 0;
+            audioTimestampUs = 0;
+
+            audioDecoder = new AudioDecoder({
+                output: (audioData) => {
+                    try {
+                        if (!audioCtx || !audioGain) return;
+                        const numChannels = audioData.numberOfChannels;
+                        const numFrames = audioData.numberOfFrames;
+                        const sampleRate = audioData.sampleRate;
+                        const audioBuf = audioCtx.createBuffer(numChannels, numFrames, sampleRate);
+                        const format = audioData.format || 'f32-planar';
+
+                        if (format.endsWith('-planar')) {
+                            for (let ch = 0; ch < numChannels; ch++) {
+                                const plane = new Float32Array(numFrames);
+                                audioData.copyTo(plane, { planeIndex: ch, format: 'f32-planar' });
+                                audioBuf.copyToChannel(plane, ch);
+                            }
+                        } else {
+                            const interleaved = new Float32Array(numFrames * numChannels);
+                            audioData.copyTo(interleaved, { planeIndex: 0, format: 'f32' });
+                            for (let ch = 0; ch < numChannels; ch++) {
+                                const chData = audioBuf.getChannelData(ch);
+                                for (let i = 0; i < numFrames; i++) {
+                                    chData[i] = interleaved[i * numChannels + ch];
+                                }
+                            }
+                        }
+
+                        const now = audioCtx.currentTime;
+                        if (audioNextPlayTime < now || audioNextPlayTime - now > 0.15) {
+                            audioNextPlayTime = now + 0.02;
+                        }
+                        const src = audioCtx.createBufferSource();
+                        src.buffer = audioBuf;
+                        src.connect(audioGain);
+                        src.start(audioNextPlayTime);
+                        audioNextPlayTime += audioBuf.duration;
+                    } catch (err) {
+                        console.error('Audio playback error:', err);
+                    } finally {
+                        audioData.close();
+                    }
+                },
+                error: (e) => {
+                    console.error('AudioDecoder error:', e);
+                }
+            });
+
+            audioDecoder.configure({
+                codec: 'opus',
+                sampleRate: 48000,
+                numberOfChannels: 2
+            });
+
+            const badge = document.getElementById('audio-status-badge');
+            if (badge) badge.textContent = 'Opus 48kHz';
+            return true;
+        }
+
+        function toggleAudio() {
+            const cb = document.getElementById('opt-audio-enable');
+            const enabled = !!(cb && cb.checked);
+            if (enabled) {
+                if (!startAudioPlayback()) return;
+            } else {
+                stopAudioPlayback();
+            }
+            if (ws && ws.readyState === WebSocket.OPEN) {
+                sendEvent({ type: 9, audio: { enabled } });
+            }
+        }
+
+        function handleAudioPacket(raw) {
+            if (!audioDecoder || audioDecoder.state !== 'configured') return;
+            const opusBytes = raw.subarray(1, raw.length - 4);
+            try {
+                audioDecoder.decode(new EncodedAudioChunk({
+                    type: 'key',
+                    timestamp: audioTimestampUs,
+                    duration: 20000,
+                    data: opusBytes
+                }));
+                audioTimestampUs += 20000;
+            } catch (err) {
+                console.error('Audio decode error:', err);
+            }
+        }
+
         function webCodecsStringFor(codec) {
             if (codec === "vp8") return "vp8";
             if (codec === "vp9") return "vp09.00.51.08";
@@ -1363,6 +1532,10 @@
                 } else {
                     const raw = new Uint8Array(e.data);
                     window.byteCounter += raw.byteLength;
+                    if (isAudioPacket(raw)) {
+                        handleAudioPacket(raw);
+                        return;
+                    }
                     if (raw.length < 5) {
                         handleServerMessage(raw);
                         return;

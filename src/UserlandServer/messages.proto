@@ -38,6 +38,7 @@ message InputEvent {
         CLIPBOARD = 6;
         FPS = 7;
         QUALITY = 8;
+        AUDIO = 9;
     }
 
     EventType type = 1;
@@ -50,6 +51,11 @@ message InputEvent {
     ClipboardEvent clipboard = 7;
     FpsChangeEvent fps = 8;
     QualityEvent quality = 9;
+    AudioEvent audio = 10;
+}
+
+message AudioEvent {
+    bool enabled = 1;
 }
 
 message QualityEvent {

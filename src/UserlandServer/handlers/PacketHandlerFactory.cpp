@@ -10,6 +10,7 @@
 #include "ClipboardPacketHandler.h"
 #include "FpsPacketHandler.h"
 #include "QualityPacketHandler.h"
+#include "AudioPacketHandler.h"
 
 PacketHandler *
 PacketHandlerFactory::GetHandler(haiku::remote::InputEvent::EventType type) {
@@ -42,6 +43,11 @@ PacketHandlerFactory::GetHandler(haiku::remote::InputEvent::EventType type) {
         {
             static QualityPacketHandler qualityHandler;
             return &qualityHandler;
+        }
+        case haiku::remote::InputEvent::AUDIO:
+        {
+            static AudioPacketHandler audioHandler;
+            return &audioHandler;
         }
         default:
             return nullptr;

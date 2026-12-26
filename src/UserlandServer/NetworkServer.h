@@ -38,7 +38,9 @@ enum {
     MSG_CLIPBOARD_EVENT = 'CLPB',
     MSG_CHANGE_FPS = 'CFPS',
     MSG_WAKE_CAPTURE = 'WKCP',
-    MSG_UPDATE_QUALITY = 'UPQL'
+    MSG_UPDATE_QUALITY = 'UPQL',
+    MSG_TOGGLE_AUDIO = 'AUDI',
+    MSG_QUERY_STATUS = 'QSTS'
 };
 
 class NetworkServer {
@@ -88,6 +90,7 @@ public:
 
     // Accessors for Handlers
     port_id GetInputPort() const { return fInputPort; }
+    int32 GetWebSocketClientCount() const { return fWebSocketClientCount; }
     int32 GetBitrate() const { return fQuality.EffectiveBitrateKbps(); }
     void SetBitrate(int32 bitrate) { fQuality.currentBitrateKbps = bitrate; }
     void SetQualityPreset(const char *preset) { fQuality.SetPreset(preset); }

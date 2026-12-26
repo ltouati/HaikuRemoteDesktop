@@ -13,8 +13,14 @@
 #include "NetworkUtils.h"
 #include <Screen.h>
 #include <Clipboard.h>
+#include <Deskbar.h>
+#include <Roster.h>
+#include <ifaddrs.h>
+#include <arpa/inet.h>
 #include "Settings.h"
 #include "FrameOptimizer.h"
+#include "AudioCapture.h"
+#include "DeskbarTrayView.h"
 
 #define APP_SIGNATURE "application/x-vnd.Haiku-ScreenCaster"
 #define AREA_NAME "screen_capture_shm"
@@ -33,6 +39,7 @@ public:
         fScreenCapture = new ScreenCapture();
         fVideoEncoder = new VideoEncoder();
         fNetworkServer = nullptr;
+        fAudioCapture = nullptr;
         fInputManager = new InputDriverManager();
         fSettings = new Settings();
         fCurrentCodec = "h264";
@@ -51,6 +58,11 @@ public:
         }
         if (fVideoEncoder) {
             delete fVideoEncoder;
+        }
+        if (fAudioCapture) {
+            fAudioCapture->StopCapture();
+            fAudioCapture->Release();
+            fAudioCapture = nullptr;
         }
         if (fNetworkServer) {
             delete fNetworkServer;
@@ -129,6 +141,7 @@ public:
 
 
         // Waiting for client...
+        _InstallDeskbarTray();
         printf("Screen Capture Server Running on 0.0.0.0:%d (Waiting for client)\n", fSettings->Port());
     }
 
@@ -213,6 +226,21 @@ public:
             case MSG_SETTINGS_CHANGED:
                 _RestartServer();
                 break;
+            case MSG_TOGGLE_AUDIO: {
+                bool enabled = false;
+                if (msg->FindBool("enabled", &enabled) == B_OK) {
+                    _SetAudioEnabled(enabled);
+                }
+                break;
+            }
+            case MSG_QUERY_STATUS: {
+                BMessage reply(B_REPLY);
+                int32 clients = fNetworkServer ? fNetworkServer->GetWebSocketClientCount() : 0;
+                reply.AddInt32("clients", clients);
+                reply.AddString("url", _BuildLanUrl());
+                msg->SendReply(&reply);
+                break;
+            }
             default:
                 BApplication::MessageReceived(msg);
         }
@@ -220,6 +248,12 @@ public:
 
     virtual bool QuitRequested() {
         fTerminating = true;
+        _RemoveDeskbarTray();
+        if (fAudioCapture) {
+            fAudioCapture->StopCapture();
+            fAudioCapture->Release();
+            fAudioCapture = nullptr;
+        }
         if (fNetworkServer) {
             fNetworkServer->RequestStop();
         }
@@ -259,6 +293,11 @@ public:
 
         _StopCapture();
 
+        if (fAudioCapture) {
+            fAudioCapture->StopCapture();
+            fAudioCapture->Release();
+            fAudioCapture = nullptr;
+        }
         if (fNetworkServer) {
             fNetworkServer->RequestStop();
             fNetworkServer->Stop();
@@ -311,6 +350,7 @@ private:
     ScreenCapture *fScreenCapture;
     VideoEncoder *fVideoEncoder;
     NetworkServer *fNetworkServer;
+    AudioCaptureNode *fAudioCapture;
     InputDriverManager *fInputManager;
     Settings *fSettings;
     BString fCurrentCodec;
@@ -422,6 +462,9 @@ private:
 
     void _StopCapture() {
         fCapturing = false;
+        if (fAudioCapture) {
+            fAudioCapture->SetEnabled(false);
+        }
         release_sem(fCaptureSem);
         if (fCaptureThread > 0) {
             status_t exitVal;
@@ -667,6 +710,67 @@ private:
             fVideoEncoder->SetFps(fps);
         
         printf("FPS Changed to %d (WaitTime: %ld us)\n", fTargetFps, fFrameWaitTime);
+    }
+
+    void _SetAudioEnabled(bool enabled) {
+        if (!fNetworkServer) return;
+        if (!enabled) {
+            if (fAudioCapture) {
+                fAudioCapture->SetEnabled(false);
+            }
+            return;
+        }
+        if (!fAudioCapture) {
+            fAudioCapture = new AudioCaptureNode(fNetworkServer);
+        }
+        if (fAudioCapture->StartCapture() == B_OK) {
+            fAudioCapture->SetEnabled(true);
+        } else {
+            fprintf(stderr, "AudioCapture: failed to start system audio capture\n");
+        }
+    }
+
+    void _InstallDeskbarTray() {
+        BDeskbar deskbar;
+        if (!deskbar.IsRunning()) return;
+        if (deskbar.HasItem(kDeskbarTrayItemName)) return;
+        app_info info;
+        if (be_app && be_app->GetAppInfo(&info) == B_OK) {
+            status_t err = deskbar.AddItem(&info.ref);
+            if (err != B_OK) {
+                fprintf(stderr, "Deskbar: AddItem failed (%s)\n", strerror(err));
+            }
+        }
+    }
+
+    void _RemoveDeskbarTray() {
+        BDeskbar deskbar;
+        if (deskbar.IsRunning() && deskbar.HasItem(kDeskbarTrayItemName)) {
+            deskbar.RemoveItem(kDeskbarTrayItemName);
+        }
+    }
+
+    BString _BuildLanUrl() const {
+        BString ip("127.0.0.1");
+        struct ifaddrs *ifaddr = nullptr;
+        if (getifaddrs(&ifaddr) == 0 && ifaddr) {
+            for (struct ifaddrs *ifa = ifaddr; ifa != nullptr; ifa = ifa->ifa_next) {
+                if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
+                    continue;
+                auto *sin = reinterpret_cast<struct sockaddr_in *>(ifa->ifa_addr);
+                char buf[INET_ADDRSTRLEN];
+                if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf))) {
+                    if (strncmp(buf, "127.", 4) != 0 && strncmp(buf, "0.", 2) != 0) {
+                        ip = buf;
+                        break;
+                    }
+                }
+            }
+            freeifaddrs(ifaddr);
+        }
+        BString url;
+        url.SetToFormat("https://%s:%u", ip.String(), fSettings ? fSettings->Port() : 8443);
+        return url;
     }
 
     void _Cleanup() {

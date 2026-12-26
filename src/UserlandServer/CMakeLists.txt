@@ -105,8 +105,12 @@ add_executable(screen_server
         handlers/CodecPacketHandler.cpp
         handlers/FpsPacketHandler.cpp
         handlers/QualityPacketHandler.cpp
+        handlers/AudioPacketHandler.cpp
         handlers/ClipboardPacketHandler.cpp
         handlers/PacketHandlerFactory.cpp
+        OpusEncoder.cpp
+        AudioCapture.cpp
+        DeskbarTrayView.cpp
         messages.pb.cc
         ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/messages.js
         ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/style.css
@@ -120,6 +124,7 @@ include_directories(handlers)
 
 target_link_libraries(screen_server
         be
+        media
         network
         game
         ${VPX_LIBRARY}
@@ -128,6 +133,7 @@ target_link_libraries(screen_server
         OpenSSL::SSL
         OpenSSL::Crypto
 )
+set_target_properties(screen_server PROPERTIES ENABLE_EXPORTS ON)
 
 if (RC_COMPILER AND XRES_TOOL)
     add_dependencies(screen_server screen_server_rsrc)
