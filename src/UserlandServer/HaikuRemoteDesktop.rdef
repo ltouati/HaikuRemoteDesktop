@@ -1,5 +1,5 @@
 
-resource app_signature "application/x-vnd.HaikuRemoteDesktop";
+resource app_signature "application/x-vnd.Haiku-ScreenCaster";
 
 resource app_flags B_SINGLE_LAUNCH | B_BACKGROUND_APP;
 
@@ -7,9 +7,9 @@ resource app_version {
 	major  = 1,
 	minor  = 0,
 	variety = B_APPV_FINAL,
-	internal = 0,
-	short_info = "Haiku Remote Desktop Server",
-	long_info = "Haiku Remote Desktop Server - WebRTC Streamer"
+	internal = 4,
+	short_info = "Desktop Sharing",
+	long_info = "Desktop Sharing — Remote Desktop Server"
 };
 
 resource vector_icon {

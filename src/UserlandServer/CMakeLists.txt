@@ -73,16 +73,20 @@ add_custom_command(
 
 # Build the C++ Screen Server
 
-# Haiku Resources
-# find_program(RC_COMPILER rc)
-# if (RC_COMPILER)
-#     add_custom_command(
-#             OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc
-#             COMMAND ${RC_COMPILER} -o ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc ${CMAKE_CURRENT_SOURCE_DIR}/HaikuRemoteDesktop.rdef
-#             DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/HaikuRemoteDesktop.rdef
-#     )
-#     list(APPEND SCREEN_SERVER_SOURCES ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc)
-# endif ()
+# Haiku Resources (attaches B_BACKGROUND_APP, "Desktop Sharing" info, and vector icon)
+if (NOT CMAKE_CROSSCOMPILING)
+    find_program(RC_COMPILER rc)
+    find_program(XRES_TOOL xres)
+endif ()
+if (RC_COMPILER AND XRES_TOOL)
+    add_custom_command(
+            OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc
+            COMMAND ${RC_COMPILER} -o ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc ${CMAKE_CURRENT_SOURCE_DIR}/HaikuRemoteDesktop.rdef
+            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/HaikuRemoteDesktop.rdef
+            COMMENT "Compiling HaikuRemoteDesktop.rdef"
+    )
+    add_custom_target(screen_server_rsrc DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc)
+endif ()
 
 add_executable(screen_server
         ${SCREEN_SERVER_SOURCES}
@@ -123,6 +127,14 @@ target_link_libraries(screen_server
         OpenSSL::SSL
         OpenSSL::Crypto
 )
+
+if (RC_COMPILER AND XRES_TOOL)
+    add_dependencies(screen_server screen_server_rsrc)
+    add_custom_command(TARGET screen_server POST_BUILD
+            COMMAND ${XRES_TOOL} -o $<TARGET_FILE:screen_server> ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc
+            COMMENT "Attaching Haiku resources (B_BACKGROUND_APP / Desktop Sharing) to screen_server"
+    )
+endif ()
 
 
 # Preferences Application
