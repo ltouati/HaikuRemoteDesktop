@@ -8,6 +8,8 @@ namespace ClipboardImageUtils {
 
 static constexpr size_t kMaxClipboardImageBytes = 8U * 1024U * 1024U; // 8 MiB
 static constexpr size_t kMinPngBytes = 24U;
+static constexpr uint32_t kMaxPngDimension = 8192U;
+static constexpr uint64_t kMaxPngPixels = 32ULL * 1024ULL * 1024ULL; // 32 MP decompression bomb cap
 
 inline bool
 IsValidPng(const uint8_t *data, size_t len) {
@@ -20,6 +22,31 @@ IsValidPng(const uint8_t *data, size_t len) {
         if (data[i] != kPngMagic[i])
             return false;
     }
+
+    // Verify IHDR chunk header (bytes 8..15: length=13, type="IHDR")
+    uint32_t ihdrLen = (static_cast<uint32_t>(data[8]) << 24)
+                     | (static_cast<uint32_t>(data[9]) << 16)
+                     | (static_cast<uint32_t>(data[10]) << 8)
+                     | static_cast<uint32_t>(data[11]);
+    if (ihdrLen != 13U || data[12] != 'I' || data[13] != 'H'
+        || data[14] != 'D' || data[15] != 'R') {
+        return false;
+    }
+
+    uint32_t width = (static_cast<uint32_t>(data[16]) << 24)
+                   | (static_cast<uint32_t>(data[17]) << 16)
+                   | (static_cast<uint32_t>(data[18]) << 8)
+                   | static_cast<uint32_t>(data[19]);
+    uint32_t height = (static_cast<uint32_t>(data[20]) << 24)
+                    | (static_cast<uint32_t>(data[21]) << 16)
+                    | (static_cast<uint32_t>(data[22]) << 8)
+                    | static_cast<uint32_t>(data[23]);
+
+    if (width == 0 || height == 0 || width > kMaxPngDimension || height > kMaxPngDimension)
+        return false;
+    if (static_cast<uint64_t>(width) * static_cast<uint64_t>(height) > kMaxPngPixels)
+        return false;
+
     return true;
 }
 

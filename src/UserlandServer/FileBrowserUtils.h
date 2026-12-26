@@ -49,6 +49,21 @@ ParentRelDir(const std::string &relDir) {
     return relDir.substr(0, slash);
 }
 
+inline bool
+IsBlockedHomeSubpath(const std::string &normRelDir) {
+    if (normRelDir.empty()) return false;
+    return normRelDir == "config"
+        || normRelDir.compare(0, 7, "config/") == 0;
+}
+
+inline bool
+IsAllowedStaticAsset(const std::string &path) {
+    return path == "/index.html"
+        || path == "/style.css"
+        || path == "/messages.js"
+        || path == "/protobuf.min.js";
+}
+
 // Resolves a relative directory path under rootDir, rejecting '..' traversal
 // and symlinks that escape rootDir.
 inline bool
@@ -76,6 +91,9 @@ ResolveDir(const std::string &rootDir, const std::string &rawRelDir,
         }
         parts.push_back(seg);
     }
+
+    if (!parts.empty() && parts[0] == "config")
+        return false;
 
     std::string rel;
     std::string combined = rootReal;

@@ -1,4 +1,5 @@
 #include "VirtualMouse.h"
+#include <cmath>
 #include <Message.h>
 #include <OS.h>
 #include <InterfaceDefs.h>
@@ -40,24 +41,33 @@ status_t VirtualMouse::InitCheck() {
 }
 
 status_t VirtualMouse::Start(const char *name, void *cookie) {
-    if (strcmp(name, "VirtualMouse") == 0)
-        sMouse = this;
-    else if (strcmp(name, "VirtualKeyboard") == 0)
-        sKeyboard = this;
+    (void)cookie;
+    if (name != nullptr) {
+        if (strcmp(name, "VirtualMouse") == 0)
+            sMouse = this;
+        else if (strcmp(name, "VirtualKeyboard") == 0)
+            sKeyboard = this;
+    }
 
     if (atomic_add(&sRef, 1) > 0)
         return B_OK;
 
     // 1. Create the mailbox (Port)
     fPort = create_port(100, PORT_NAME);
-    if (fPort < 0) return fPort;
+    if (fPort < 0) {
+        atomic_add(&sRef, -1);
+        return fPort;
+    }
 
     // 2. Start the watcher thread
     fRunning = true;
     fThread = spawn_thread(_InputLoop, "VirtualMouseWatcher", B_NORMAL_PRIORITY, this);
 
     if (fThread < 0) {
+        fRunning = false;
         delete_port(fPort);
+        fPort = -1;
+        atomic_add(&sRef, -1);
         return fThread;
     }
 
@@ -66,12 +76,20 @@ status_t VirtualMouse::Start(const char *name, void *cookie) {
 }
 
 status_t VirtualMouse::Stop(const char *name, void *cookie) {
-    if (strcmp(name, "VirtualMouse") == 0)
-        sMouse = nullptr;
-    else if (strcmp(name, "VirtualKeyboard") == 0)
-        sKeyboard = nullptr;
+    (void)cookie;
+    if (name != nullptr) {
+        if (strcmp(name, "VirtualMouse") == 0)
+            sMouse = nullptr;
+        else if (strcmp(name, "VirtualKeyboard") == 0)
+            sKeyboard = nullptr;
+    }
 
-    if (atomic_add(&sRef, -1) > 1)
+    int32 prev = atomic_add(&sRef, -1);
+    if (prev <= 0) {
+        atomic_set(&sRef, 0);
+        return B_OK;
+    }
+    if (prev > 1)
         return B_OK;
 
     fRunning = false;
@@ -82,8 +100,11 @@ status_t VirtualMouse::Stop(const char *name, void *cookie) {
         fPort = -1;
     }
     syslog(LOG_INFO, "VirtualMouse: Stopping 2");
-    status_t result;
-    wait_for_thread(fThread, &result);
+    if (fThread >= 0) {
+        status_t result;
+        wait_for_thread(fThread, &result);
+        fThread = -1;
+    }
     syslog(LOG_INFO, "VirtualMouse: Stopping 3");
     return B_OK;
 }
@@ -101,37 +122,49 @@ status_t VirtualMouse::_InputLoop(void *arg) {
     while (self->fRunning) {
         // Block until Python sends data
         ssize_t bytes = read_port(self->fPort, &msgCode, &packet, sizeof(packet));
-
+        if (bytes == B_BAD_PORT_ID) break;
 
         if (bytes == sizeof(packet)) {
             bigtime_t now = system_time();
 
             if (packet.type == PACKET_MOUSE) {
+                float mx = std::isfinite(packet.data.mouse.x) ? packet.data.mouse.x : self->fLastX;
+                float my = std::isfinite(packet.data.mouse.y) ? packet.data.mouse.y : self->fLastY;
+                if (mx < 0.0f) mx = 0.0f;
+                if (mx > 1.0f) mx = 1.0f;
+                if (my < 0.0f) my = 0.0f;
+                if (my > 1.0f) my = 1.0f;
+                float wx = std::isfinite(packet.data.mouse.wheel_x) ? packet.data.mouse.wheel_x : 0.0f;
+                float wy = std::isfinite(packet.data.mouse.wheel_y) ? packet.data.mouse.wheel_y : 0.0f;
+                if (wx < -100.0f) wx = -100.0f;
+                if (wx > 100.0f) wx = 100.0f;
+                if (wy < -100.0f) wy = -100.0f;
+                if (wy > 100.0f) wy = 100.0f;
+
                 // 1. Motion Event
-                if (packet.data.mouse.x != self->fLastX || packet.data.mouse.y != self->fLastY) {
+                if (mx != self->fLastX || my != self->fLastY) {
                     BMessage *message = new BMessage(B_MOUSE_MOVED);
                     if (message) {
                         message->AddInt64("when", now);
                         message->AddInt32("be:device_subtype", B_MOUSE_POINTING_DEVICE);
                         message->AddInt32("buttons", packet.data.mouse.buttons);
-                        message->AddFloat("x", packet.data.mouse.x);
-                        message->AddFloat("y", packet.data.mouse.y);
-                        message->AddFloat("be:tablet_x", packet.data.mouse.x);
-                        message->AddFloat("be:tablet_y", packet.data.mouse.y);
-                        // syslog(LOG_INFO, "[*] VirtualMouse::Motion Event\n");   
+                        message->AddFloat("x", mx);
+                        message->AddFloat("y", my);
+                        message->AddFloat("be:tablet_x", mx);
+                        message->AddFloat("be:tablet_y", my);
                         if (sMouse) sMouse->EnqueueMessage(message);
                         else delete message;
                     }
 
-                    self->fLastX = packet.data.mouse.x;
-                    self->fLastY = packet.data.mouse.y;
+                    self->fLastX = mx;
+                    self->fLastY = my;
                 }
 
                 // 2. Button Events
                 uint32 changes = packet.data.mouse.buttons ^ self->fLastButtons;
                 if (changes != 0) {
                     for (int i = 0; i < 32; i++) {
-                        uint32 mask = 1 << i;
+                        uint32 mask = uint32(1) << i;
                         if (changes & mask) {
                             bool down = (packet.data.mouse.buttons & mask);
 
@@ -163,12 +196,12 @@ status_t VirtualMouse::_InputLoop(void *arg) {
                 }
 
                 // 3. Wheel Events
-                if (packet.data.mouse.wheel_x != 0.0f || packet.data.mouse.wheel_y != 0.0f) {
+                if (wx != 0.0f || wy != 0.0f) {
                     BMessage *wheel = new BMessage(B_MOUSE_WHEEL_CHANGED);
                     if (wheel) {
                         wheel->AddInt64("when", now);
-                        wheel->AddFloat("be:wheel_delta_x", packet.data.mouse.wheel_x);
-                        wheel->AddFloat("be:wheel_delta_y", packet.data.mouse.wheel_y);
+                        wheel->AddFloat("be:wheel_delta_x", wx);
+                        wheel->AddFloat("be:wheel_delta_y", wy);
                         if (sMouse) sMouse->EnqueueMessage(wheel);
                         else delete wheel;
                     }
@@ -180,6 +213,9 @@ status_t VirtualMouse::_InputLoop(void *arg) {
                 uint32 what = packet.data.key.down ? B_KEY_DOWN : B_KEY_UP;
 
                 uint32 c = packet.data.key.key_utf32;
+                if (c > 0x10FFFFU || (c >= 0xD800U && c <= 0xDFFFU)) {
+                    c = 0;
+                }
 
                 // Handle Control Keys (Ctrl-C -> 0x03)
                 if (packet.data.key.modifiers & B_CONTROL_KEY) {

@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.10)
 project(ScreenServer)
 
-# Haiku build settings
+# Haiku build settings (AVX2 is dispatched at runtime via target("avx2") in VideoEncoder.cpp)
 set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -msse4.1 -mssse3 -mavx -mavx2")
+set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fstack-protector-strong -Wformat -Wformat-security")
 
 if (RELEASE_MODE)
     add_definitions(-DRELEASE_MODE)
@@ -135,6 +135,7 @@ target_link_libraries(screen_server
         OpenSSL::Crypto
 )
 set_target_properties(screen_server PROPERTIES ENABLE_EXPORTS ON)
+target_link_options(screen_server PRIVATE -Wl,-z,relro,-z,now,-z,noexecstack)
 
 if (RC_COMPILER AND XRES_TOOL)
     add_dependencies(screen_server screen_server_rsrc)
@@ -161,5 +162,6 @@ target_link_libraries(HaikuRemoteDesktopPreferences
     network
     OpenSSL::Crypto
 )
+target_link_options(HaikuRemoteDesktopPreferences PRIVATE -Wl,-z,relro,-z,now,-z,noexecstack)
 
 

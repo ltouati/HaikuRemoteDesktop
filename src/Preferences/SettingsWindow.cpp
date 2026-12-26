@@ -214,8 +214,15 @@ void SettingsWindow::MessageReceived(BMessage* msg) {
             break;
         }
         case MSG_APPLY_SETTINGS: {
-            uint16 port = atoi(fPortInput->Text());
-            if (port > 0) fSettings->SetPort(port);
+            char *endPtr = nullptr;
+            long portVal = strtol(fPortInput->Text(), &endPtr, 10);
+            if (!endPtr || *endPtr != '\0' || portVal < 1 || portVal > 65535) {
+                (new BAlert("Invalid Port",
+                            "Please enter a valid TCP port between 1 and 65535.",
+                            "OK"))->Go();
+                break;
+            }
+            fSettings->SetPort((uint16)portVal);
 
             if (fRequireAuth->Value() == B_CONTROL_ON) {
                 const char* pw = fPasswordInput->Text();
@@ -235,7 +242,7 @@ void SettingsWindow::MessageReceived(BMessage* msg) {
             BPath bootPath;
             if (find_directory(B_USER_BOOT_DIRECTORY, &bootPath) == B_OK) {
                  bootPath.Append("launch");
-                 create_directory(bootPath.Path(), 0777); // Ensure directory exists
+                 create_directory(bootPath.Path(), 0755); // Ensure directory exists
                  bootPath.Append("HaikuRemoteDesktop");
                  
                  BEntry bootEntry(bootPath.Path());

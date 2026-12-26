@@ -50,12 +50,18 @@ private:
     void _Cleanup();
     void _ApplyPendingReconfig();
 
-    // Unified single-pass AVX2 BGRA32 -> I420 converter
+    // Unified BGRA32 -> I420 converter (runtime AVX2 dispatch with scalar fallback)
     static void _RGBToYUV420Planes(const uint8 *rgb, int32 stride,
                                    uint8 *yPlane, int yStride,
                                    uint8 *uPlane, int uStride,
                                    uint8 *vPlane, int vStride,
                                    int width, int height);
+    __attribute__((target("avx2")))
+    static void _RGBToYUV420PlanesAVX2(const uint8 *rgb, int32 stride,
+                                       uint8 *yPlane, int yStride,
+                                       uint8 *uPlane, int uStride,
+                                       uint8 *vPlane, int vStride,
+                                       int width, int height);
 
     VenusEncoder fVenusEncoder;
     FrameChangeDetector fChangeDetector;

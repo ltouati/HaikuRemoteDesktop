@@ -149,6 +149,30 @@ DeskbarTrayView::MessageReceived(BMessage *msg) {
         case MSG_TRAY_POLL:
             _PollServerStatus();
             break;
+        case B_REPLY: {
+            int32 viewers = 0;
+            msg->FindInt32("clients", &viewers);
+            BString url;
+            if (msg->FindString("url", &url) == B_OK && url.Length() > 0) {
+                fLanUrl = url;
+            }
+            bool changed = (viewers != fViewerCount || !fServerRunning);
+            fViewerCount = viewers;
+            fServerRunning = true;
+            if (changed) {
+                BString tip;
+                if (fViewerCount > 0) {
+                    tip.SetToFormat("Desktop Sharing — %ld viewer%s connected\n%s",
+                                    (long)fViewerCount, fViewerCount == 1 ? "" : "s",
+                                    fLanUrl.String());
+                } else {
+                    tip.SetToFormat("Desktop Sharing — Idle\n%s", fLanUrl.String());
+                }
+                SetToolTip(tip.String());
+                Invalidate();
+            }
+            break;
+        }
         case MSG_TRAY_COPY_URL:
             _CopyUrlToClipboard();
             break;
@@ -178,31 +202,9 @@ DeskbarTrayView::_PollServerStatus() {
         return;
     }
 
+    // Asynchronous query so Deskbar's UI thread never blocks waiting on ScreenApp
     BMessage query(MSG_QUERY_STATUS);
-    BMessage reply;
-    if (messenger.SendMessage(&query, &reply, 200000, 200000) == B_OK) {
-        int32 viewers = 0;
-        reply.FindInt32("clients", &viewers);
-        BString url;
-        if (reply.FindString("url", &url) == B_OK && url.Length() > 0) {
-            fLanUrl = url;
-        }
-        bool changed = (viewers != fViewerCount || !fServerRunning);
-        fViewerCount = viewers;
-        fServerRunning = true;
-        if (changed) {
-            BString tip;
-            if (fViewerCount > 0) {
-                tip.SetToFormat("Desktop Sharing — %ld viewer%s connected\n%s",
-                                (long)fViewerCount, fViewerCount == 1 ? "" : "s",
-                                fLanUrl.String());
-            } else {
-                tip.SetToFormat("Desktop Sharing — Idle\n%s", fLanUrl.String());
-            }
-            SetToolTip(tip.String());
-            Invalidate();
-        }
-    }
+    messenger.SendMessage(&query, BMessenger(this));
 }
 
 void
@@ -231,6 +233,7 @@ DeskbarTrayView::_ShowContextMenu(BPoint screenPoint) {
     menu->AddItem(new BMenuItem("Quit Desktop Sharing", new BMessage(MSG_TRAY_QUIT)));
 
     menu->SetTargetForItems(this);
+    menu->SetAsyncAutoDestruct(true);
     menu->Go(screenPoint, true, true, true);
 }
 

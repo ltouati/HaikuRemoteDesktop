@@ -55,6 +55,7 @@ struct VenusBlobWire {
     uint64_t size;
     void *host_ptr;
 };
+static_assert(sizeof(VenusBlobWire) == 32, "VenusBlobWire ABI mismatch");
 
 struct VenusRspHello {
     uint32_t protocol_version;
@@ -169,9 +170,9 @@ GetVenusApi() {
     static VenusTransportApi api = []() {
         VenusTransportApi a;
         memset(&a, 0, sizeof(a));
-        a.dl = dlopen("libvenus_transport.so", RTLD_LAZY | RTLD_LOCAL);
+        a.dl = dlopen("/boot/system/lib/libvenus_transport.so", RTLD_LAZY | RTLD_LOCAL);
         if (!a.dl)
-            a.dl = dlopen("/boot/system/lib/libvenus_transport.so", RTLD_LAZY | RTLD_LOCAL);
+            a.dl = dlopen("libvenus_transport.so", RTLD_LAZY | RTLD_LOCAL);
         if (!a.dl)
             return a;
 
@@ -196,6 +197,10 @@ GetVenusApi() {
                    && a.enc_query_caps != nullptr && a.enc_session_create != nullptr
                    && a.enc_reconfig != nullptr && a.enc_encode != nullptr
                    && a.enc_session_destroy != nullptr);
+        if (!a.ready) {
+            dlclose(a.dl);
+            a.dl = nullptr;
+        }
         return a;
     }();
     return api;
@@ -374,7 +379,7 @@ VenusEncoder::_EnsureInputBlob(size_t neededBytes) {
     }
 
     if (api.blob_create(fClient, fCtxId, kVenusBlobMemGuest, kVenusBlobFlagMappable,
-                        0, allocBytes, b) != 0 || b->host_ptr == nullptr) {
+                        0, allocBytes, b) != 0 || b->host_ptr == nullptr || b->size < allocBytes) {
         if (b->resource_id != 0)
             api.blob_destroy(fClient, fCtxId, b);
         memset(b, 0, sizeof(*b));
@@ -405,7 +410,7 @@ VenusEncoder::_EnsureOutputBlob(size_t neededBytes) {
     }
 
     if (api.blob_create(fClient, fCtxId, kVenusBlobMemGuest, kVenusBlobFlagMappable,
-                        0, allocBytes, b) != 0 || b->host_ptr == nullptr) {
+                        0, allocBytes, b) != 0 || b->host_ptr == nullptr || b->size < allocBytes) {
         if (b->resource_id != 0)
             api.blob_destroy(fClient, fCtxId, b);
         memset(b, 0, sizeof(*b));
@@ -420,7 +425,7 @@ VenusEncoder::Init(int width, int height, int32 bitrateKbps, int32 fps,
     Shutdown();
 
     uint32_t codecId = CodecNameToVenusId(codec);
-    if (codecId == 0 || width <= 0 || height <= 0)
+    if (codecId == 0 || width <= 0 || height <= 0 || width > 16384 || height > 16384)
         return B_BAD_VALUE;
 
     const VenusTransportApi &api = GetVenusApi();
@@ -453,6 +458,7 @@ VenusEncoder::Init(int width, int height, int32 bitrateKbps, int32 fps,
     }
 
     fCodecMask = caps.codec_mask;
+    caps.driver_name[sizeof(caps.driver_name) - 1] = '\0';
     snprintf(fDriverName, sizeof(fDriverName), "%s", caps.driver_name);
 
     if ((caps.codec_mask & (1U << codecId)) == 0) {
@@ -649,7 +655,7 @@ VenusEncoder::Encode(const uint8 *rgbBits, int32 stride, int64 pts,
             cmd.last_kms_frame_seq = fLastKmsFrameSeq;
         }
     } else {
-        if (!rgbBits || stride < fWidth * 4)
+        if (!rgbBits || stride < 0 || (size_t)stride < (size_t)fWidth * 4U)
             return VENUS_ENC_ERROR;
 
         const size_t rowBytes = (size_t)fWidth * 4U;

@@ -223,6 +223,7 @@ VideoEncoder::Init(const int width, const int height, int32 bitrateKbps,
 void
 VideoEncoder::SetBitrate(int32 kbps) {
     if (kbps < 250) kbps = 250;
+    if (kbps > 30000) kbps = 30000;
     atomic_set(&fPendingBitrateKbps, kbps);
 }
 
@@ -302,7 +303,8 @@ VideoEncoder::Encode(const uint8 *bits, int32 stride, int64 pts, const bool forc
     // Skip RGB->YUV420 conversion, SHM upload, and encoding on static frames
     // (KMS capture does its own frame-sequence skip on the host GPU side).
     if (!UsesKmsCapture()) {
-        if (!bits) return B_BAD_VALUE;
+        if (!bits || stride < 0 || (size_t)stride < (size_t)fEncWidth * 4U)
+            return B_BAD_VALUE;
         if (!fChangeDetector.HasChangedAndUpdate(bits, fEncWidth, fEncHeight, stride, forceKeyframe)) {
             fLastFrameUnchanged = true;
             fCurrentNal = 0;
@@ -408,13 +410,46 @@ VideoEncoder::GetExtraData(uint8 **data, size_t *size) {
     return false;
 }
 
-// Single-pass AVX2 + SSE4.1 BGRA32 (B_RGB32) -> I420 (Y, U, V)
+// Runtime-dispatched BGRA32 (B_RGB32) -> I420 (Y, U, V)
 void
 VideoEncoder::_RGBToYUV420Planes(const uint8 *rgb, int32 stride,
                                  uint8 *yPlane, int yStride,
                                  uint8 *uPlane, int uStride,
                                  uint8 *vPlane, int vStride,
                                  int width, int height) {
+#if defined(__x86_64__) || defined(__i386__)
+    if (__builtin_cpu_supports("avx2")) {
+        _RGBToYUV420PlanesAVX2(rgb, stride, yPlane, yStride, uPlane, uStride, vPlane, vStride, width, height);
+        return;
+    }
+#endif
+    for (int y = 0; y < height; y++) {
+        const uint8 *rowPtr = rgb + (size_t)y * (size_t)stride;
+        uint8 *yDest = yPlane + (size_t)y * (size_t)yStride;
+        const bool doChroma = (y & 1) == 0;
+        uint8 *uDest = doChroma ? (uPlane + (size_t)(y >> 1) * (size_t)uStride) : nullptr;
+        uint8 *vDest = doChroma ? (vPlane + (size_t)(y >> 1) * (size_t)vStride) : nullptr;
+        for (int x = 0; x < width; x++) {
+            const uint8 *p = rowPtr + x * 4;
+            int B = p[0];
+            int G = p[1];
+            int R = p[2];
+            yDest[x] = (uint8)(((66 * R + 129 * G + 25 * B + 128) >> 8) + 16);
+            if (doChroma && (x & 1) == 0) {
+                uDest[x >> 1] = (uint8)(((-38 * R - 74 * G + 112 * B + 128) >> 8) + 128);
+                vDest[x >> 1] = (uint8)(((112 * R - 94 * G - 18 * B + 128) >> 8) + 128);
+            }
+        }
+    }
+}
+
+__attribute__((target("avx2")))
+void
+VideoEncoder::_RGBToYUV420PlanesAVX2(const uint8 *rgb, int32 stride,
+                                     uint8 *yPlane, int yStride,
+                                     uint8 *uPlane, int uStride,
+                                     uint8 *vPlane, int vStride,
+                                     int width, int height) {
     const __m256i kYCoeffs256 = _mm256_setr_epi16(
         25, 129, 66, 0, 25, 129, 66, 0,
         25, 129, 66, 0, 25, 129, 66, 0);

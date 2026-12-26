@@ -150,12 +150,15 @@ if [[ "$RUN_TESTS" -eq 1 ]]; then
 		tests/iteration2_unit_test.cpp -o /tmp/hrd_t3 && /tmp/hrd_t3 && rm -f /tmp/hrd_t3
 	g++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror \
 		tests/iteration3_clipboard_test.cpp -o /tmp/hrd_t4 && /tmp/hrd_t4 && rm -f /tmp/hrd_t4
+	g++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror \
+		-Isrc/UserlandServer tests/security_hardening_test.cpp -o /tmp/hrd_t5 && /tmp/hrd_t5 && rm -f /tmp/hrd_t5
 
 	node tests/test_client_modifiers.js
 	node tests/test_client_layout.js
 	node tests/test_client_webcodecs.js
 	node tests/test_client_audio.js
 	node tests/test_client_clipboard.js
+	node tests/test_client_hardening.js
 	node -e '
 const fs = require("fs");
 const html = fs.readFileSync("src/UserlandServer/index.html", "utf8");

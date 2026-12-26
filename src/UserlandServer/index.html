@@ -10,7 +10,6 @@
     <!-- Local Protobuf bundle (offline LAN safe) -->
     <script src="protobuf.min.js"></script>
     <script src="messages.js?v=2"></script>
-    <link rel="manifest" href="manifest.json">
 
     <style>
         body {
@@ -684,7 +683,8 @@
         const ctx = canvas.getContext('2d', { alpha: false });
 
         let mediaSource = new MediaSource();
-        video.src = URL.createObjectURL(mediaSource);
+        let mediaSourceUrl = URL.createObjectURL(mediaSource);
+        video.src = mediaSourceUrl;
 
         let sourceBuffer = null;
         let queue = [];
@@ -791,6 +791,7 @@
                 try {
                     const resp = await fetch(`/api/upload?dir=${encodeURIComponent(targetDir)}&name=${encodeURIComponent(file.name)}`, {
                         method: 'POST',
+                        headers: { 'X-Requested-With': 'HaikuRemoteDesktop' },
                         body: file
                     });
                     const res = await resp.json().catch(() => ({ ok: resp.ok }));
@@ -900,6 +901,7 @@
             try {
                 const resp = await fetch('/api/auth', {
                     method: 'POST',
+                    headers: { 'X-Requested-With': 'HaikuRemoteDesktop' },
                     body: pwInput.value
                 });
                 if (resp.ok) {
@@ -1195,17 +1197,22 @@
         }
 
         async function blobToPngBytes(blob) {
+            if (!blob || blob.size > MAX_CLIPBOARD_IMAGE_BYTES) return null;
             if (blob.type === 'image/png') {
                 return new Uint8Array(await blob.arrayBuffer());
             }
             const bitmap = await createImageBitmap(blob);
-            const c = document.createElement('canvas');
-            c.width = bitmap.width;
-            c.height = bitmap.height;
-            c.getContext('2d').drawImage(bitmap, 0, 0);
-            bitmap.close();
-            const pngBlob = await new Promise((resolve) => c.toBlob(resolve, 'image/png'));
-            return pngBlob ? new Uint8Array(await pngBlob.arrayBuffer()) : null;
+            try {
+                const c = document.createElement('canvas');
+                c.width = bitmap.width;
+                c.height = bitmap.height;
+                c.getContext('2d').drawImage(bitmap, 0, 0);
+                const pngBlob = await new Promise((resolve) => c.toBlob(resolve, 'image/png'));
+                return (pngBlob && pngBlob.size <= MAX_CLIPBOARD_IMAGE_BYTES)
+                    ? new Uint8Array(await pngBlob.arrayBuffer()) : null;
+            } finally {
+                bitmap.close();
+            }
         }
 
         async function syncBrowserClipboardToHaiku() {
@@ -1271,6 +1278,39 @@
         let audioDecoder = null;
         let audioNextPlayTime = 0;
         let audioTimestampUs = 0;
+        let audioGestureListenerAttached = false;
+        let lastAudioRecoveryAt = 0;
+
+        function detachAudioGestureListeners() {
+            if (!audioGestureListenerAttached) return;
+            window.removeEventListener('pointerdown', resumeAudioOnGesture, true);
+            window.removeEventListener('mousedown', resumeAudioOnGesture, true);
+            window.removeEventListener('click', resumeAudioOnGesture, true);
+            window.removeEventListener('keydown', resumeAudioOnGesture, true);
+            audioGestureListenerAttached = false;
+        }
+
+        function onAudioResumed() {
+            const b = document.getElementById('audio-status-badge');
+            if (b && document.getElementById('opt-audio-enable')?.checked) {
+                b.textContent = 'Opus 48kHz';
+            }
+            detachAudioGestureListeners();
+        }
+
+        function resumeAudioOnGesture() {
+            if (!audioCtx) {
+                detachAudioGestureListeners();
+                return;
+            }
+            if (audioCtx.state === 'running') {
+                onAudioResumed();
+                return;
+            }
+            audioCtx.resume().then(() => {
+                if (audioCtx && audioCtx.state === 'running') onAudioResumed();
+            }).catch(() => { });
+        }
 
         function updateAudioVolume() {
             const slider = document.getElementById('opt-audio-volume');
@@ -1283,6 +1323,7 @@
         }
 
         function stopAudioPlayback() {
+            detachAudioGestureListeners();
             if (audioDecoder) {
                 try { audioDecoder.close(); } catch (e) { }
                 audioDecoder = null;
@@ -1308,33 +1349,16 @@
                 audioGain.connect(audioCtx.destination);
             }
             if (audioCtx.state === 'suspended') {
-                const onResumed = () => {
-                    const b = document.getElementById('audio-status-badge');
-                    if (b && document.getElementById('opt-audio-enable')?.checked) {
-                        b.textContent = 'Opus 48kHz';
-                    }
-                    window.removeEventListener('pointerdown', resumeOnGesture, true);
-                    window.removeEventListener('mousedown', resumeOnGesture, true);
-                    window.removeEventListener('click', resumeOnGesture, true);
-                    window.removeEventListener('keydown', resumeOnGesture, true);
-                };
-                const resumeOnGesture = () => {
-                    if (!audioCtx) return;
-                    if (audioCtx.state === 'running') {
-                        onResumed();
-                        return;
-                    }
-                    audioCtx.resume().then(() => {
-                        if (audioCtx && audioCtx.state === 'running') onResumed();
-                    }).catch(() => { });
-                };
                 audioCtx.resume().then(() => {
-                    if (audioCtx && audioCtx.state === 'running') onResumed();
+                    if (audioCtx && audioCtx.state === 'running') onAudioResumed();
                 }).catch(() => { });
-                window.addEventListener('pointerdown', resumeOnGesture, true);
-                window.addEventListener('mousedown', resumeOnGesture, true);
-                window.addEventListener('click', resumeOnGesture, true);
-                window.addEventListener('keydown', resumeOnGesture, true);
+                if (!audioGestureListenerAttached) {
+                    window.addEventListener('pointerdown', resumeAudioOnGesture, true);
+                    window.addEventListener('mousedown', resumeAudioOnGesture, true);
+                    window.addEventListener('click', resumeAudioOnGesture, true);
+                    window.addEventListener('keydown', resumeAudioOnGesture, true);
+                    audioGestureListenerAttached = true;
+                }
             }
             updateAudioVolume();
 
@@ -1388,14 +1412,28 @@
                 },
                 error: (e) => {
                     console.error('AudioDecoder error:', e);
+                    const now = Date.now();
+                    if (now - lastAudioRecoveryAt >= 2000 && document.getElementById('opt-audio-enable')?.checked) {
+                        lastAudioRecoveryAt = now;
+                        setTimeout(() => {
+                            if (document.getElementById('opt-audio-enable')?.checked) {
+                                startAudioPlayback();
+                            }
+                        }, 100);
+                    }
                 }
             });
 
-            audioDecoder.configure({
-                codec: 'opus',
-                sampleRate: 48000,
-                numberOfChannels: 2
-            });
+            try {
+                audioDecoder.configure({
+                    codec: 'opus',
+                    sampleRate: 48000,
+                    numberOfChannels: 2
+                });
+            } catch (e) {
+                console.error('AudioDecoder configure error:', e);
+                return false;
+            }
 
             const badge = document.getElementById('audio-status-badge');
             if (badge) {
@@ -1446,6 +1484,7 @@
 
         let awaitingKeyframe = true;
         let lastDecoderRecoveryAt = 0;
+        let recoveryRetryTimer = null;
 
         function createWebCodecsDecoder(codec) {
             if (decoder) {
@@ -1458,11 +1497,14 @@
 
             decoder = new VideoDecoder({
                 output: (frame) => {
-                    if (canvas.width > 0 && canvas.height > 0) {
-                        ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
-                        frameCounter++;
+                    try {
+                        if (canvas.width > 0 && canvas.height > 0) {
+                            ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+                            frameCounter++;
+                        }
+                    } finally {
+                        frame.close();
                     }
-                    frame.close();
                 },
                 error: (e) => {
                     console.error("WebCodecs Decoder Error:", e);
@@ -1474,23 +1516,38 @@
             if (codec !== "h264") {
                 const wcStr = webCodecsStringFor(codec);
                 if (wcStr) {
-                    decoder.configure({
-                        codec: wcStr,
-                        codedWidth: window.width,
-                        codedHeight: window.height,
-                        optimizeForLatency: true
-                    });
-                    decoderConfigured = true;
+                    try {
+                        decoder.configure({
+                            codec: wcStr,
+                            codedWidth: window.width,
+                            codedHeight: window.height,
+                            optimizeForLatency: true
+                        });
+                        decoderConfigured = true;
+                    } catch (e) {
+                        console.error("WebCodecs configure error:", e);
+                    }
                 }
             }
         }
 
         function recoverVideoDecoder() {
             const now = Date.now();
-            if (now - lastDecoderRecoveryAt < 1500) {
+            const elapsed = now - lastDecoderRecoveryAt;
+            if (elapsed < 1500) {
                 decoderConfigured = false;
                 awaitingKeyframe = true;
+                if (!recoveryRetryTimer) {
+                    recoveryRetryTimer = setTimeout(() => {
+                        recoveryRetryTimer = null;
+                        recoverVideoDecoder();
+                    }, 1500 - elapsed);
+                }
                 return;
+            }
+            if (recoveryRetryTimer) {
+                clearTimeout(recoveryRetryTimer);
+                recoveryRetryTimer = null;
             }
             lastDecoderRecoveryAt = now;
             if (serverCodec) {
@@ -1562,9 +1619,13 @@
                 }
             }
 
-            // Recreate MediaSource
+            // Recreate MediaSource (revoke previous blob URL to prevent leaks)
+            if (mediaSourceUrl) {
+                URL.revokeObjectURL(mediaSourceUrl);
+            }
             mediaSource = new MediaSource();
-            video.src = URL.createObjectURL(mediaSource);
+            mediaSourceUrl = URL.createObjectURL(mediaSource);
+            video.src = mediaSourceUrl;
             sourceBuffer = null;
 
             mediaSource.addEventListener('sourceopen', () => {
@@ -1627,6 +1688,16 @@
 
             ws.onclose = (e) => {
                 console.log("Connection Closed", e);
+                if (window.pingInterval) {
+                    clearInterval(window.pingInterval);
+                    window.pingInterval = null;
+                }
+                if (decoder) {
+                    try { decoder.close(); } catch (err) { }
+                    decoder = null;
+                    decoderConfigured = false;
+                }
+                stopAudioPlayback();
                 updateStatusUI(false);
                 attemptReconnect();
             };
@@ -1645,8 +1716,14 @@
             ws.onmessage = (e) => {
                 if (typeof e.data === "string") {
                     window.byteCounter += e.data.length;
-                    const config = JSON.parse(e.data);
-                    if (config.type === "init") {
+                    let config;
+                    try {
+                        config = JSON.parse(e.data);
+                    } catch (err) {
+                        console.error("Invalid JSON from server:", err);
+                        return;
+                    }
+                    if (config && config.type === "init") {
                         window.width = config.width;
                         window.height = config.height;
                         frameCount = 0;
@@ -1693,14 +1770,37 @@
                             const avcStr = parseH264CodecString(packet);
                             if (!decoderConfigured || avcStr !== activeAvcCodec) {
                                 console.log("Configuring H.264 WebCodecs:", avcStr);
-                                decoder.configure({
-                                    codec: avcStr,
-                                    codedWidth: window.width,
-                                    codedHeight: window.height,
-                                    optimizeForLatency: true
-                                });
-                                activeAvcCodec = avcStr;
-                                decoderConfigured = true;
+                                try {
+                                    decoder.configure({
+                                        codec: avcStr,
+                                        codedWidth: window.width,
+                                        codedHeight: window.height,
+                                        optimizeForLatency: true
+                                    });
+                                    activeAvcCodec = avcStr;
+                                    decoderConfigured = true;
+                                } catch (err) {
+                                    console.error("H.264 configure error:", err);
+                                    recoverVideoDecoder();
+                                    return;
+                                }
+                            }
+                        } else if (!decoderConfigured && isKey) {
+                            const wcStr = webCodecsStringFor(serverCodec);
+                            if (wcStr) {
+                                try {
+                                    decoder.configure({
+                                        codec: wcStr,
+                                        codedWidth: window.width,
+                                        codedHeight: window.height,
+                                        optimizeForLatency: true
+                                    });
+                                    decoderConfigured = true;
+                                } catch (err) {
+                                    console.error("WebCodecs reconfigure error:", err);
+                                    recoverVideoDecoder();
+                                    return;
+                                }
                             }
                         }
                         if (!decoderConfigured) return;
@@ -1757,7 +1857,9 @@
                     // CLIPBOARD (6)
                     else if (msg.type === 6 && msg.clipboard) {
                         const imgBytes = msg.clipboard.imagePng;
-                        if (imgBytes && imgBytes.length > 0 && isPngBytes(imgBytes)) {
+                        if (imgBytes && imgBytes.length > 0
+                            && imgBytes.length <= MAX_CLIPBOARD_IMAGE_BYTES
+                            && isPngBytes(imgBytes)) {
                             const h = hashBytesFNV1a(imgBytes);
                             if (h !== lastClipboardImageHash) {
                                 lastClipboardImageHash = h;
@@ -1787,7 +1889,7 @@
             reconnectTimer = setTimeout(() => {
                 if (!ws || ws.readyState === WebSocket.CLOSED || ws.readyState === WebSocket.CLOSING) {
                     console.log("Attempting Reconnect...");
-                    connect();
+                    checkAuthAndConnect();
                 }
             }, 2000);
         }
@@ -1930,6 +2032,7 @@
             // Mouse
             const sendMouse = (e) => {
                 const rect = canvas.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) return;
                 const x = (e.clientX - rect.left) / rect.width;
                 const y = (e.clientY - rect.top) / rect.height;
                 lastMouseX = x;
@@ -2012,42 +2115,50 @@
         });
 
         // --- Persistence ---
+        function safeGetStorage(key) {
+            try { return window.localStorage.getItem(key); } catch (e) { return null; }
+        }
+
+        function safeSetStorage(key, value) {
+            try { window.localStorage.setItem(key, value); } catch (e) { }
+        }
+
         function saveSettings() {
-            localStorage.setItem('haiku_fps', document.getElementById('opt-fps').value);
-            localStorage.setItem('haiku_codec', document.getElementById('opt-codec').value);
-            localStorage.setItem('haiku_quality', document.getElementById('opt-quality').value);
-            localStorage.setItem('haiku_bitrate', document.getElementById('opt-bitrate').value);
-            localStorage.setItem('haiku_keymap', document.getElementById('opt-keymap').value);
-            localStorage.setItem('haiku_resize_remote', document.getElementById('opt-resize-remote').checked);
-            localStorage.setItem('haiku_scale_local', document.getElementById('opt-scale-local').checked);
-            localStorage.setItem('haiku_smooth', document.getElementById('opt-smooth').checked);
-            localStorage.setItem('haiku_audio_enabled', document.getElementById('opt-audio-enable').checked);
-            localStorage.setItem('haiku_audio_volume', document.getElementById('opt-audio-volume').value);
+            safeSetStorage('haiku_fps', document.getElementById('opt-fps').value);
+            safeSetStorage('haiku_codec', document.getElementById('opt-codec').value);
+            safeSetStorage('haiku_quality', document.getElementById('opt-quality').value);
+            safeSetStorage('haiku_bitrate', document.getElementById('opt-bitrate').value);
+            safeSetStorage('haiku_keymap', document.getElementById('opt-keymap').value);
+            safeSetStorage('haiku_resize_remote', document.getElementById('opt-resize-remote').checked);
+            safeSetStorage('haiku_scale_local', document.getElementById('opt-scale-local').checked);
+            safeSetStorage('haiku_smooth', document.getElementById('opt-smooth').checked);
+            safeSetStorage('haiku_audio_enabled', document.getElementById('opt-audio-enable').checked);
+            safeSetStorage('haiku_audio_volume', document.getElementById('opt-audio-volume').value);
         }
 
         function loadSettings() {
-            if (localStorage.getItem('haiku_fps')) document.getElementById('opt-fps').value = localStorage.getItem('haiku_fps');
-            if (localStorage.getItem('haiku_codec')) document.getElementById('opt-codec').value = localStorage.getItem('haiku_codec');
-            if (localStorage.getItem('haiku_quality')) document.getElementById('opt-quality').value = localStorage.getItem('haiku_quality');
-            if (localStorage.getItem('haiku_bitrate')) document.getElementById('opt-bitrate').value = localStorage.getItem('haiku_bitrate');
-            if (localStorage.getItem('haiku_keymap')) document.getElementById('opt-keymap').value = localStorage.getItem('haiku_keymap');
+            if (safeGetStorage('haiku_fps')) document.getElementById('opt-fps').value = safeGetStorage('haiku_fps');
+            if (safeGetStorage('haiku_codec')) document.getElementById('opt-codec').value = safeGetStorage('haiku_codec');
+            if (safeGetStorage('haiku_quality')) document.getElementById('opt-quality').value = safeGetStorage('haiku_quality');
+            if (safeGetStorage('haiku_bitrate')) document.getElementById('opt-bitrate').value = safeGetStorage('haiku_bitrate');
+            if (safeGetStorage('haiku_keymap')) document.getElementById('opt-keymap').value = safeGetStorage('haiku_keymap');
             updateBitrateLabel();
 
-            if (localStorage.getItem('haiku_resize_remote') !== null) {
-                document.getElementById('opt-resize-remote').checked = (localStorage.getItem('haiku_resize_remote') === 'true');
+            if (safeGetStorage('haiku_resize_remote') !== null) {
+                document.getElementById('opt-resize-remote').checked = (safeGetStorage('haiku_resize_remote') === 'true');
             }
-            if (localStorage.getItem('haiku_scale_local') !== null) {
-                document.getElementById('opt-scale-local').checked = (localStorage.getItem('haiku_scale_local') === 'true');
+            if (safeGetStorage('haiku_scale_local') !== null) {
+                document.getElementById('opt-scale-local').checked = (safeGetStorage('haiku_scale_local') === 'true');
             }
-            if (localStorage.getItem('haiku_smooth') !== null) {
-                document.getElementById('opt-smooth').checked = (localStorage.getItem('haiku_smooth') === 'true');
+            if (safeGetStorage('haiku_smooth') !== null) {
+                document.getElementById('opt-smooth').checked = (safeGetStorage('haiku_smooth') === 'true');
                 updateSmoothing(); // Apply immediately
             }
-            if (localStorage.getItem('haiku_audio_volume') !== null) {
-                document.getElementById('opt-audio-volume').value = localStorage.getItem('haiku_audio_volume');
+            if (safeGetStorage('haiku_audio_volume') !== null) {
+                document.getElementById('opt-audio-volume').value = safeGetStorage('haiku_audio_volume');
                 updateAudioVolume();
             }
-            const savedAudio = localStorage.getItem('haiku_audio_enabled');
+            const savedAudio = safeGetStorage('haiku_audio_enabled');
             document.getElementById('opt-audio-enable').checked = (savedAudio === null) ? true : (savedAudio === 'true');
         }
 

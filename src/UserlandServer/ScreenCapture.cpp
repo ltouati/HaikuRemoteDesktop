@@ -74,6 +74,7 @@ ScreenCapture::Stop() {
 
 void
 ScreenCapture::DirectConnected(direct_buffer_info *info) {
+    if (!info) return;
     fLock.Lock();
 
     switch (info->buffer_state & B_DIRECT_MODE_MASK) {
@@ -89,7 +90,10 @@ ScreenCapture::DirectConnected(direct_buffer_info *info) {
                 }
             }
 
-            if (!isCompositedWindowBuffer && info->bits != nullptr) {
+            bool formatOk = (info->pixel_format == B_RGB32 || info->pixel_format == B_RGBA32)
+                            && info->bytes_per_row >= (uint32)fWidth * 4U;
+
+            if (!isCompositedWindowBuffer && info->bits != nullptr && formatOk) {
                 fDirectBits = (uint8 *) info->bits;
                 fDirectRowBytes = info->bytes_per_row;
                 fBounds = info->window_bounds;
@@ -141,10 +145,18 @@ ScreenCapture::Capture(bool waitRetrace) {
     }
 
     fLock.Lock();
-    bool useDirect = fUseDirect && fDirectBits != nullptr;
-    if (useDirect) {
-        fScreenBits = fDirectBits;
-        fRowBytes = fDirectRowBytes;
+    if (fUseDirect && fDirectBits != nullptr && fBitmap != nullptr) {
+        // Copy direct framebuffer into owned BBitmap while fLock is held so
+        // B_DIRECT_STOP cannot unmap memory while VideoEncoder reads it.
+        uint8 *dst = (uint8 *)fBitmap->Bits();
+        const size_t dstRow = (size_t)fBitmap->BytesPerRow();
+        const size_t srcRow = (size_t)fDirectRowBytes;
+        const size_t copyRow = (dstRow < srcRow) ? dstRow : srcRow;
+        for (int32 y = 0; y < fHeight; y++) {
+            memcpy(dst + (size_t)y * dstRow, fDirectBits + (size_t)y * srcRow, copyRow);
+        }
+        fScreenBits = dst;
+        fRowBytes = (uint32)dstRow;
         fLock.Unlock();
         return B_OK;
     }

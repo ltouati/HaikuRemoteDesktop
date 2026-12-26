@@ -2,6 +2,7 @@
  * KeyPacketHandler.cpp
  */
 #include "KeyPacketHandler.h"
+#include "../InputValidation.h"
 #include <OS.h>
 #include <InterfaceDefs.h>
 #include <string.h>
@@ -48,11 +49,12 @@ KeyPacketHandler::Handle(NetworkServer *server, NetworkServer::ClientState *clie
     }
 
     driverEvent.data.key.key_code = keyCode;
-    driverEvent.data.key.key_utf32 = charCode;
-
+    driverEvent.data.key.key_utf32 = InputValidation::SanitizeUnicodeScalar(charCode);
 
     port_id inputPort = server->GetInputPort();
-    if (inputPort >= 0) write_port(inputPort, 0, &driverEvent, sizeof(driverEvent));
+    if (inputPort >= 0) {
+        write_port_etc(inputPort, 0, &driverEvent, sizeof(driverEvent), B_RELATIVE_TIMEOUT, 0);
+    }
     server->NotifyInputActivity();
 }
 

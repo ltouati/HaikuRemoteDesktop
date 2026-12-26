@@ -9,7 +9,12 @@
 #include <Directory.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <openssl/sha.h>
+#include <openssl/evp.h>
+#include <openssl/rand.h>
 #include <openssl/crypto.h>
 
 #define SETTINGS_DIR_NAME "HaikuRemoteDesktop"
@@ -40,65 +45,121 @@ Settings::Settings()
 // ... (Desctructor/Load/Save remain same, appending new methods at end)
 
 status_t Settings::GenerateCertificates() {
-    BString command;
-    // Ensure directory exists for the paths
+    // Ensure directory exists with restricted permissions (0700)
     BPath certPath(fSSLCertPath);
     BPath parent;
     if (certPath.GetParent(&parent) == B_OK) {
-        create_directory(parent.Path(), 0755);
+        create_directory(parent.Path(), 0700);
+        chmod(parent.Path(), 0700);
     }
-    
-    command.SetToFormat("openssl req -x509 -newkey rsa:4096 -keyout \"%s\" -out \"%s\" -days 365 -nodes -subj \"/C=US/ST=State/L=City/O=HaikuRemote/CN=localhost\"", fSSLKeyPath.String(), fSSLCertPath.String());
-    
-    int ret = system(command.String());
-    if (ret != 0) {
-        fprintf(stderr, "Failed to generate SSL certificates. Code: %d\n", ret);
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        fprintf(stderr, "Failed to fork for openssl certificate generation\n");
         return B_ERROR;
     }
+    if (pid == 0) {
+        umask(0077);
+        const char *argv[] = {
+            "openssl", "req", "-x509", "-newkey", "rsa:4096",
+            "-keyout", fSSLKeyPath.String(),
+            "-out", fSSLCertPath.String(),
+            "-days", "365", "-nodes",
+            "-subj", "/C=US/ST=State/L=City/O=HaikuRemote/CN=localhost",
+            nullptr
+        };
+        execvp("openssl", const_cast<char *const *>(argv));
+        _exit(127);
+    }
+
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        fprintf(stderr, "Failed to generate SSL certificates (status=%d)\n", status);
+        return B_ERROR;
+    }
+    chmod(fSSLKeyPath.String(), 0600);
     return B_OK;
 }
 
 BString Settings::ReadContent(const char* filePath) {
+    if (!filePath || filePath[0] == '\0') return "";
     BFile file(filePath, B_READ_ONLY);
     if (file.InitCheck() != B_OK) return "";
-    
-    off_t size;
-    file.GetSize(&size);
-    
+
+    off_t size = 0;
+    if (file.GetSize(&size) != B_OK || size <= 0 || size > 1024 * 1024)
+        return "";
+
     BString content;
-    char* buffer = content.LockBuffer(size);
-    file.Read(buffer, size);
-    content.UnlockBuffer(size);
-    
+    char* buffer = content.LockBuffer((int32)size);
+    if (!buffer) return "";
+    ssize_t n = file.Read(buffer, (size_t)size);
+    if (n < 0) {
+        content.UnlockBuffer(0);
+        return "";
+    }
+    content.UnlockBuffer((int32)n);
     return content;
 }
 
 status_t Settings::WriteContent(const char* filePath, const char* content) {
+    if (!filePath || !content) return B_BAD_VALUE;
     BFile file(filePath, B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
     if (file.InitCheck() != B_OK) return B_ERROR;
-    
-    ssize_t len = strlen(content);
-    if (file.Write(content, len) != len) return B_ERROR;
-    
+
+    size_t len = strlen(content);
+    size_t written = 0;
+    while (written < len) {
+        ssize_t n = file.Write(content + written, len - written);
+        if (n <= 0) return B_ERROR;
+        written += (size_t)n;
+    }
+    chmod(filePath, 0600);
     return B_OK;
+}
+
+static BString
+BytesToHex(const unsigned char* bytes, size_t len) {
+    BString out;
+    char hex[3];
+    for (size_t i = 0; i < len; i++) {
+        snprintf(hex, sizeof(hex), "%02x", bytes[i]);
+        out << hex;
+    }
+    return out;
+}
+
+static bool
+HexToBytes(const char* hex, size_t hexLen, unsigned char* out, size_t outLen) {
+    if (!hex || hexLen != outLen * 2) return false;
+    for (size_t i = 0; i < outLen; i++) {
+        unsigned int val = 0;
+        if (sscanf(hex + i * 2, "%2x", &val) != 1) return false;
+        out[i] = (unsigned char)val;
+    }
+    return true;
 }
 
 BString Settings::HashPassword(const char* plaintext) {
     if (!plaintext || plaintext[0] == '\0') return "";
-    static const char* kSalt = "haiku-rd-v1:";
-    BString salted(kSalt);
-    salted << plaintext;
 
-    unsigned char digest[SHA256_DIGEST_LENGTH];
-    SHA256(reinterpret_cast<const unsigned char*>(salted.String()),
-           (size_t)salted.Length(), digest);
+    unsigned char salt[16];
+    if (RAND_bytes(salt, sizeof(salt)) != 1)
+        return "";
 
-    char hex[SHA256_DIGEST_LENGTH * 2 + 1];
-    for (int i = 0; i < SHA256_DIGEST_LENGTH; i++) {
-        snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    constexpr int kIterations = 100000;
+    unsigned char dk[SHA256_DIGEST_LENGTH];
+    if (PKCS5_PBKDF2_HMAC(plaintext, (int)strlen(plaintext),
+                          salt, sizeof(salt), kIterations,
+                          EVP_sha256(), sizeof(dk), dk) != 1) {
+        return "";
     }
-    hex[SHA256_DIGEST_LENGTH * 2] = '\0';
-    return BString(hex);
+
+    BString result;
+    result << "pbkdf2$" << kIterations << "$"
+           << BytesToHex(salt, sizeof(salt)) << "$"
+           << BytesToHex(dk, sizeof(dk));
+    return result;
 }
 
 void Settings::SetPassword(const char* plaintext) {
@@ -110,12 +171,53 @@ void Settings::SetPassword(const char* plaintext) {
 }
 
 bool Settings::VerifyPassword(const char* plaintext) const {
-    if (fPasswordHash.Length() == 0) return true;
+    return VerifyPasswordHash(fPasswordHash, plaintext);
+}
+
+bool Settings::VerifyPasswordHash(const BString& storedHash, const char* plaintext) {
+    if (storedHash.Length() == 0) return true;
     if (!plaintext) return false;
-    BString candidate = HashPassword(plaintext);
-    if (candidate.Length() != fPasswordHash.Length()) return false;
-    return CRYPTO_memcmp(candidate.String(), fPasswordHash.String(),
-                         (size_t)fPasswordHash.Length()) == 0;
+
+    if (storedHash.StartsWith("pbkdf2$")) {
+        int32 p1 = storedHash.FindFirst('$');
+        int32 p2 = storedHash.FindFirst('$', p1 + 1);
+        int32 p3 = storedHash.FindFirst('$', p2 + 1);
+        if (p1 < 0 || p2 < 0 || p3 < 0) return false;
+
+        BString iterStr, saltHex, dkHex;
+        storedHash.CopyInto(iterStr, p1 + 1, p2 - p1 - 1);
+        storedHash.CopyInto(saltHex, p2 + 1, p3 - p2 - 1);
+        storedHash.CopyInto(dkHex, p3 + 1, storedHash.Length() - p3 - 1);
+
+        int iters = atoi(iterStr.String());
+        if (iters < 10000 || iters > 2000000) return false;
+
+        unsigned char salt[16];
+        unsigned char expected[SHA256_DIGEST_LENGTH];
+        if (!HexToBytes(saltHex.String(), (size_t)saltHex.Length(), salt, sizeof(salt)))
+            return false;
+        if (!HexToBytes(dkHex.String(), (size_t)dkHex.Length(), expected, sizeof(expected)))
+            return false;
+
+        unsigned char derived[SHA256_DIGEST_LENGTH];
+        if (PKCS5_PBKDF2_HMAC(plaintext, (int)strlen(plaintext),
+                              salt, sizeof(salt), iters,
+                              EVP_sha256(), sizeof(derived), derived) != 1) {
+            return false;
+        }
+        return CRYPTO_memcmp(derived, expected, sizeof(expected)) == 0;
+    }
+
+    // Legacy v1 static-salt SHA-256 fallback
+    BString salted("haiku-rd-v1:");
+    salted << plaintext;
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    SHA256(reinterpret_cast<const unsigned char*>(salted.String()),
+           (size_t)salted.Length(), digest);
+    BString candidate = BytesToHex(digest, sizeof(digest));
+    if (candidate.Length() != storedHash.Length()) return false;
+    return CRYPTO_memcmp(candidate.String(), storedHash.String(),
+                         (size_t)storedHash.Length()) == 0;
 }
 
 Settings::~Settings() {
@@ -166,8 +268,9 @@ status_t Settings::Save() {
     }
     path.Append(SETTINGS_DIR_NAME);
     
-    // Ensure directory exists
-    create_directory(path.Path(), 0755);
+    // Ensure directory exists with restricted permissions (0700)
+    create_directory(path.Path(), 0700);
+    chmod(path.Path(), 0700);
 
     path.Append(SETTINGS_FILENAME);
 
@@ -182,5 +285,7 @@ status_t Settings::Save() {
     msg.AddString("key_path", fSSLKeyPath);
     msg.AddString("password_hash", fPasswordHash);
 
-    return msg.Flatten(&file);
+    status_t err = msg.Flatten(&file);
+    chmod(path.Path(), 0600);
+    return err;
 }

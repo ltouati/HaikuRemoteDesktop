@@ -11,6 +11,7 @@
 #include <String.h>
 #include <Messenger.h>
 #include <Locker.h>
+#include <atomic>
 #include <deque>
 #include <memory>
 #include <vector>
@@ -81,8 +82,10 @@ public:
         int socket;
         bool isWebSocket;
         bool closing;
+        bool closeAfterFlush;
         std::vector<uint8> buffer;
         std::deque<OutgoingFrame> sendQueue;
+        bigtime_t connectedAt;
         bigtime_t lastWriteProgress;
         SSL *ssl;
         bool sslAccepted;
@@ -90,12 +93,12 @@ public:
 
     // Accessors for Handlers
     port_id GetInputPort() const { return fInputPort; }
-    int32 GetWebSocketClientCount() const { return fWebSocketClientCount; }
-    int32 GetBitrate() const { return fQuality.EffectiveBitrateKbps(); }
-    void SetBitrate(int32 bitrate) { fQuality.currentBitrateKbps = bitrate; }
-    void SetQualityPreset(const char *preset) { fQuality.SetPreset(preset); }
-    void SetManualBitrate(int32 kbps) { fQuality.SetManualBitrate(kbps); }
-    int32 AdaptBitrateForRtt(int32 rttMs) { return fQuality.AdaptForRtt(rttMs); }
+    int32 GetWebSocketClientCount() const { return fWebSocketClientCount.load(); }
+    int32 GetBitrate();
+    void SetBitrate(int32 bitrate);
+    void SetQualityPreset(const char *preset);
+    void SetManualBitrate(int32 kbps);
+    int32 AdaptBitrateForRtt(int32 rttMs);
     void SetLastClipboardImageHash(uint64 hash) { fLastClipboardImageHash = hash; }
     void SetLastClipboardText(const char *text) { fLastClipboardData = text ? text : ""; }
 
@@ -104,7 +107,9 @@ public:
     void SendToClient(ClientState *client, const void *data, size_t len);
 
     void SetWelcomeMessage(const char *msg, size_t len) {
+        fLock.Lock();
         fWelcomeMessage.SetTo(msg, len);
+        fLock.Unlock();
     }
 
     void SetPasswordHash(const char *hash);
@@ -124,7 +129,7 @@ private:
     int fWakePipe[2];
     BList fClients; // List of ClientState*
     port_id fInputPort;
-    volatile bool fRunning;
+    std::atomic<bool> fRunning;
 
     void _RemoveClientLocked(int32 index);
     void _WakeSelect();
@@ -137,9 +142,11 @@ private:
     sem_id fCaptureWakeSem;
     int32 *fCaptureIdleSleepingFlag;
     int32 *fInputActiveFlag;
-    int32 fWebSocketClientCount;
+    std::atomic<int32> fWebSocketClientCount;
     BLocker fLock;
     QualityState fQuality;
+    int32 fFailedAuthCount;
+    bigtime_t fAuthLockoutUntil;
 
     void _HandleNewConnection();
 

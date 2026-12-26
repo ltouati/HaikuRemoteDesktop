@@ -423,7 +423,11 @@ AudioCaptureNode::StartCapture() {
 
 void
 AudioCaptureNode::StopCapture() {
+    fAudioLock.Lock();
     fEnabled = false;
+    fNetworkServer = nullptr;
+    fAudioLock.Unlock();
+
     _SetHostOutputMuted(false);
 
     status_t err = B_OK;
@@ -444,38 +448,40 @@ AudioCaptureNode::StopCapture() {
             fRegistered = false;
         }
     }
+
+    fAudioLock.Lock();
     fOpus.Shutdown();
+    fAudioLock.Unlock();
 }
 
 void
 AudioCaptureNode::BufferReceived(BBuffer *buffer) {
     if (!buffer) return;
 
-    if (!fEnabled || !fNetworkServer || !fOpus.IsInitialized()) {
-        buffer->Recycle();
-        return;
-    }
-
     const size_t sizeUsed = buffer->SizeUsed();
     const void *data = buffer->Data();
     if (data && sizeUsed > 0) {
         fAudioLock.Lock();
-        const media_raw_audio_format &fmt = fInput.format.u.raw_audio;
-        const int channels = (fmt.channel_count > 0) ? (int)fmt.channel_count : 2;
-        const int rate = (fmt.frame_rate > 1000.0f) ? (int)fmt.frame_rate : 48000;
+        if (fEnabled && fNetworkServer && fOpus.IsInitialized()) {
+            const media_raw_audio_format &fmt = fInput.format.u.raw_audio;
+            int channels = (fmt.channel_count > 0 && fmt.channel_count <= 8)
+                ? (int)fmt.channel_count : 2;
+            int rate = (fmt.frame_rate >= 8000.0f && fmt.frame_rate <= 384000.0f)
+                ? (int)fmt.frame_rate : 48000;
 
-        if (fmt.format == media_raw_audio_format::B_AUDIO_FLOAT) {
-            const size_t frames = sizeUsed / (sizeof(float) * (size_t)channels);
-            fAccumulator.PushFloat32(static_cast<const float *>(data), frames, channels, rate,
-                [this](const float *pcm, size_t f) { _EncodeAndBroadcast(pcm, f); });
-        } else if (fmt.format == media_raw_audio_format::B_AUDIO_SHORT) {
-            const size_t frames = sizeUsed / (sizeof(int16_t) * (size_t)channels);
-            fAccumulator.PushInt16(static_cast<const int16_t *>(data), frames, channels, rate,
-                [this](const float *pcm, size_t f) { _EncodeAndBroadcast(pcm, f); });
-        } else if (fmt.format == media_raw_audio_format::B_AUDIO_INT) {
-            const size_t frames = sizeUsed / (sizeof(int32_t) * (size_t)channels);
-            fAccumulator.PushInt32(static_cast<const int32_t *>(data), frames, channels, rate,
-                [this](const float *pcm, size_t f) { _EncodeAndBroadcast(pcm, f); });
+            if (fmt.format == media_raw_audio_format::B_AUDIO_FLOAT) {
+                const size_t frames = sizeUsed / (sizeof(float) * (size_t)channels);
+                fAccumulator.PushFloat32(static_cast<const float *>(data), frames, channels, rate,
+                    [this](const float *pcm, size_t f) { _EncodeAndBroadcast(pcm, f); });
+            } else if (fmt.format == media_raw_audio_format::B_AUDIO_SHORT) {
+                const size_t frames = sizeUsed / (sizeof(int16_t) * (size_t)channels);
+                fAccumulator.PushInt16(static_cast<const int16_t *>(data), frames, channels, rate,
+                    [this](const float *pcm, size_t f) { _EncodeAndBroadcast(pcm, f); });
+            } else if (fmt.format == media_raw_audio_format::B_AUDIO_INT) {
+                const size_t frames = sizeUsed / (sizeof(int32_t) * (size_t)channels);
+                fAccumulator.PushInt32(static_cast<const int32_t *>(data), frames, channels, rate,
+                    [this](const float *pcm, size_t f) { _EncodeAndBroadcast(pcm, f); });
+            }
         }
         fAudioLock.Unlock();
     }

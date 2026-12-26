@@ -56,11 +56,16 @@ jobs:
             tests/iteration3_clipboard_test.cpp -o /tmp/hrd_t4
           /tmp/hrd_t4
 
+          g++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror \
+            -Isrc/UserlandServer tests/security_hardening_test.cpp -o /tmp/hrd_t5
+          /tmp/hrd_t5
+
           node tests/test_client_modifiers.js
           node tests/test_client_layout.js
           node tests/test_client_webcodecs.js
           node tests/test_client_audio.js
           node tests/test_client_clipboard.js
+          node tests/test_client_hardening.js
 
           node -e '
             const fs = require("fs");
@@ -105,7 +110,7 @@ jobs:
           docker run --rm \
             -v "${PWD}/dist-release:/out" \
             haiku-remote-desktop-builder:ci \
-            sh -c '
+            bash -c '
               set -euo pipefail
               mkdir -p /work/build && cd /work/build
               cmake .. \

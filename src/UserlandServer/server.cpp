@@ -4,6 +4,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <signal.h>
+#include <atomic>
 #include <Notification.h>
 
 #include "ScreenCapture.h"
@@ -11,6 +12,7 @@
 #include "NetworkServer.h"
 #include "InputDriverManager.h"
 #include "NetworkUtils.h"
+#include "InputValidation.h"
 #include <Screen.h>
 #include <Clipboard.h>
 #include <Bitmap.h>
@@ -32,13 +34,16 @@
 #define MSG_SETTINGS_CHANGED 'stch'
 #define MSG_KMS_RESIZE 'krsz'
 
+static volatile sig_atomic_t gShutdownRequested = 0;
+
 class ScreenApp : public BApplication {
 public:
     ScreenApp() : BApplication(APP_SIGNATURE) {
         fNetworkThread = -1;
         fCaptureThread = -1;
-        fTerminating = false;
-        fCapturing = false;
+        fTerminating.store(false);
+        fNetworkStopping.store(false);
+        fCapturing.store(false);
         fScreenCapture = new ScreenCapture();
         fVideoEncoder = new VideoEncoder();
         fNetworkServer = nullptr;
@@ -47,11 +52,12 @@ public:
         fSettings = new Settings();
         fCurrentCodec = "h264";
         fTargetFps = 30;
-        fFrameWaitTime = 33333; // ~30 FPS
+        fFrameWaitTime.store(33333); // ~30 FPS
         fForceNextKeyframe = 0;
         fCaptureIdleSleeping = 0;
         fInputActive = 0;
         fLastKmsRestartTime = 0;
+        fKmsRestartCount = 0;
         fCaptureSem = create_sem(0, "CaptureSignal");
     }
 
@@ -161,13 +167,20 @@ public:
                 }
                 break;
             case MSG_KMS_RESIZE:
-                if (fCapturing) {
+                if (fCapturing.load()) {
                     bigtime_t now = system_time();
-                    if (now - fLastKmsRestartTime < 500000) {
-                        snooze(500000);
+                    if (now - fLastKmsRestartTime < 5000000) {
+                        fKmsRestartCount++;
+                    } else {
+                        fKmsRestartCount = 1;
                     }
-                    fLastKmsRestartTime = system_time();
-                    printf("KMS Resize / Encoder Recovery: Restarting Capture\n");
+                    fLastKmsRestartTime = now;
+                    if (fKmsRestartCount > 5) {
+                        fprintf(stderr, "KMS Resize: too many consecutive restarts, stopping capture\n");
+                        _StopCapture();
+                        break;
+                    }
+                    printf("KMS Resize / Encoder Recovery: Restarting Capture (%d/5)\n", fKmsRestartCount);
                     _StartCapture();
                 }
                 break;
@@ -260,7 +273,8 @@ public:
     }
 
     virtual bool QuitRequested() {
-        fTerminating = true;
+        fTerminating.store(true);
+        fNetworkStopping.store(true);
         _RemoveDeskbarTray();
         if (fAudioCapture) {
             fAudioCapture->StopCapture();
@@ -312,6 +326,7 @@ public:
             fAudioCapture = nullptr;
         }
         if (fNetworkServer) {
+            fNetworkStopping.store(true);
             fNetworkServer->RequestStop();
             fNetworkServer->Stop();
             if (fNetworkThread > 0) {
@@ -322,6 +337,7 @@ public:
             delete fNetworkServer;
             fNetworkServer = nullptr;
         }
+        fNetworkStopping.store(false);
 
         // Reload settings in case they changed on disk
         fSettings->Load();
@@ -343,7 +359,12 @@ public:
              fNetworkServer->SetTarget(BMessenger(this));
              fNetworkServer->SetCaptureWakeState(fCaptureSem, &fCaptureIdleSleeping, &fInputActive);
              fNetworkThread = spawn_thread(_NetworkLoopSync, "Network Server", B_NORMAL_PRIORITY, this);
-             resume_thread(fNetworkThread);
+             if (fNetworkThread >= B_OK) {
+                 resume_thread(fNetworkThread);
+             } else {
+                 fprintf(stderr, "Failed to spawn network thread on restart\n");
+                 fNetworkThread = -1;
+             }
              BNotification notification(B_INFORMATION_NOTIFICATION);
              notification.SetTitle("Haiku Remote Desktop");
              BString content;
@@ -357,8 +378,9 @@ private:
     thread_id fNetworkThread;
     thread_id fCaptureThread;
 
-    volatile bool fTerminating;
-    volatile bool fCapturing;
+    std::atomic<bool> fTerminating;
+    std::atomic<bool> fNetworkStopping;
+    std::atomic<bool> fCapturing;
 
     ScreenCapture *fScreenCapture;
     VideoEncoder *fVideoEncoder;
@@ -368,13 +390,14 @@ private:
     Settings *fSettings;
     BString fCurrentCodec;
     int32 fTargetFps;
-    bigtime_t fFrameWaitTime;
+    std::atomic<bigtime_t> fFrameWaitTime;
 
     int fFrameCount;
     int32 fForceNextKeyframe;
     int32 fCaptureIdleSleeping;
     int32 fInputActive;
     bigtime_t fLastKmsRestartTime;
+    int32 fKmsRestartCount;
     AdaptiveFramePacer fFramePacer;
     sem_id fCaptureSem;
 
@@ -391,7 +414,12 @@ private:
 	}
 
     status_t _NetworkLoop() {
-        while (!fTerminating && fNetworkServer) {
+        while (!fTerminating.load() && !fNetworkStopping.load() && fNetworkServer) {
+            if (gShutdownRequested) {
+                gShutdownRequested = 0;
+                PostMessage(B_QUIT_REQUESTED);
+                break;
+            }
             fNetworkServer->ProcessEvents();
         }
         return B_OK;
@@ -399,6 +427,8 @@ private:
 
     void _StartCapture() {
         _StopCapture();
+
+        if (!fNetworkServer) return;
 
         if (fScreenCapture->Init() != B_OK) {
             fprintf(stderr, "Failed to init ScreenCapture\n");
@@ -427,13 +457,6 @@ private:
 
         fFrameCount = 0;
         atomic_set(&fForceNextKeyframe, 1);
-        fCapturing = true;
-
-        fCaptureThread = spawn_thread(_CaptureLoopSync, "Screen Capture",
-                                      B_DISPLAY_PRIORITY, this);
-
-        if (fCaptureThread >= B_OK) resume_thread(fCaptureThread);
-        else fCapturing = false;
 
         // Build hardware codec list for UI
         uint32_t hwMask = fVideoEncoder->GetVenusCodecMask();
@@ -452,7 +475,7 @@ private:
         appendCodec(4, "av1");
         hwCodecs << "]";
 
-        // Send Init Config to Client
+        // Send Init Config to Client BEFORE starting capture thread so frames never precede init
         int32 encW = fVideoEncoder->EncodedWidth();
         int32 encH = fVideoEncoder->EncodedHeight();
         if (encW <= 0) encW = fScreenCapture->Width();
@@ -471,6 +494,13 @@ private:
 
         fNetworkServer->Broadcast(headerBuf, headerLen, config.String(), config.Length());
         fNetworkServer->SetWelcomeMessage(config.String(), config.Length());
+
+        fCapturing.store(true);
+        fCaptureThread = spawn_thread(_CaptureLoopSync, "Screen Capture",
+                                      B_DISPLAY_PRIORITY, this);
+
+        if (fCaptureThread >= B_OK) resume_thread(fCaptureThread);
+        else fCapturing.store(false);
     }
 
     void _StopCapture() {
@@ -499,7 +529,7 @@ private:
             }
 
             const bigtime_t targetWait = (bigtime_t)fFramePacer.NextWaitUs(
-                lastFrameChanged, (int64_t)fFrameWaitTime);
+                lastFrameChanged, (int64_t)fFrameWaitTime.load());
 
             // Absolute Timing Loop: Sleep only the remainder of the frame budget
             bigtime_t now = system_time();
@@ -516,16 +546,20 @@ private:
 
             if (fFramePacer.IsIdleBackedOff() && waitTime > 0) {
                 atomic_set(&fCaptureIdleSleeping, 1);
+                if (atomic_get(&fInputActive) != 0) {
+                    atomic_set(&fCaptureIdleSleeping, 0);
+                    waitTime = 0;
+                }
             }
             status_t semStatus = acquire_sem_etc(fCaptureSem, 1, B_RELATIVE_TIMEOUT, waitTime);
             atomic_set(&fCaptureIdleSleeping, 0);
-            if (!fCapturing || fTerminating)
+            if (!fCapturing.load() || fTerminating.load())
                 break;
 
             if (semStatus == B_OK && atomic_get_and_set(&fInputActive, 0) != 0) {
                 // Woken early by mouse/keyboard input during idle backoff
                 fFramePacer.OnInputActivity();
-                nextFrameTime = system_time() + fFrameWaitTime;
+                nextFrameTime = system_time() + fFrameWaitTime.load();
             } else {
                 // Advance schedule for next frame
                 nextFrameTime += targetWait;
@@ -567,7 +601,7 @@ private:
 
             int32 newW = 0, newH = 0;
             if (fVideoEncoder->HasPendingResize(&newW, &newH)) {
-                printf("KMS source resized to %ldx%ld, restarting encoder\n", newW, newH);
+                printf("KMS source resized to %" B_PRId32 "x%" B_PRId32 ", restarting encoder\n", newW, newH);
                 PostMessage(MSG_KMS_RESIZE);
                 break;
             }
@@ -625,7 +659,12 @@ private:
     }
 
     void _ChangeResolution(int32 width, int32 height) {
-        printf("Resolution Change Requested: %ldx%ld\n", width, height);
+        if (!InputValidation::IsValidResolution(width, height)) {
+            fprintf(stderr, "Ignoring out-of-range resolution request: %ldx%ld\n",
+                    (long)width, (long)height);
+            return;
+        }
+        printf("Resolution Change Requested: %ldx%ld\n", (long)width, (long)height);
 
         BScreen screen(B_MAIN_SCREEN_ID);
         if (!screen.IsValid()) {
@@ -640,31 +679,28 @@ private:
         screen.GetMode(&currentMode);
 
         uint32 count = 0;
-        if (screen.GetModeList(&modeList, &count) != B_OK) {
+        if (screen.GetModeList(&modeList, &count) != B_OK || !modeList) {
             fprintf(stderr, "Failed to get mode list\n");
             return;
         }
 
-        // Find closest mode
-        int32 bestDiff = 0x7FFFFFFF;
+        // Find closest mode using 64-bit arithmetic to avoid signed overflow
+        int64 bestDiff = INT64_MAX;
         int32 bestIndex = -1;
 
         for (uint32 i = 0; i < count; i++) {
-            int32 w = modeList[i].virtual_width;
-            int32 h = modeList[i].virtual_height;
+            int64 w = modeList[i].virtual_width;
+            int64 h = modeList[i].virtual_height;
 
-            // Exact Match?
             if (w == width && h == height) {
-                bestIndex = i;
+                bestIndex = (int32)i;
                 break;
             }
 
-            // Closest by area or distance? Let's do simple pixel difference sum
-            long diff = abs(w - width) + abs(h - height);
-
+            int64 diff = llabs(w - (int64)width) + llabs(h - (int64)height);
             if (diff < bestDiff) {
                 bestDiff = diff;
-                bestIndex = i;
+                bestIndex = (int32)i;
             }
         }
 
@@ -672,7 +708,7 @@ private:
             targetMode = modeList[bestIndex];
         }
 
-        delete[] modeList;
+        free(modeList);
 
         if (bestIndex >= 0) {
             printf("Switching to closest mode: %dx%d\n",
@@ -715,11 +751,12 @@ private:
         if (fps > 120) fps = 120;
         
         fTargetFps = fps;
-        fFrameWaitTime = 1000000 / fps; // microseconds per frame
+        fFrameWaitTime.store(1000000 / fps); // microseconds per frame
         if (fVideoEncoder)
             fVideoEncoder->SetFps(fps);
         
-        printf("FPS Changed to %d (WaitTime: %ld us)\n", fTargetFps, fFrameWaitTime);
+        printf("FPS Changed to %ld (WaitTime: %lld us)\n",
+               (long)fTargetFps, (long long)fFrameWaitTime.load());
     }
 
     void _SetAudioEnabled(bool enabled) {
@@ -817,31 +854,27 @@ private:
 
     void _HandleClipboard(const char *text) {
         if (!text) return;
-
-        printf("[Server] Handling Clipboard Update: '%s'\n", text);
+        const size_t textLen = strlen(text);
+        if (textLen == 0 || textLen > 1024U * 1024U) return;
 
         BClipboard clipboard("system");
         if (clipboard.Lock()) {
             clipboard.Clear();
             BMessage *clipMsg = clipboard.Data();
             if (clipMsg) {
-                clipMsg->AddData("text/plain", B_MIME_TYPE, text, strlen(text));
-                status_t ignore = clipboard.Commit();
-                printf("[Server] Clipboard Commit Result: %s\n", strerror(ignore));
-            } else {
-                printf("[Server] Error: Could not get clipboard data container\n");
+                clipMsg->AddData("text/plain", B_MIME_TYPE, text, textLen);
+                status_t res = clipboard.Commit();
+                printf("[Server] Clipboard text updated (%zu bytes, commit=%s)\n",
+                       textLen, strerror(res));
             }
             clipboard.Unlock();
-            printf("[Server] Clipboard updated: %s\n", text);
-        } else {
-            printf("[Server] Error: Failed to lock clipboard\n");
         }
     }
 };
 
 void signal_handler(int sig) {
-    printf("\nCaught signal %d, quitting...\n", sig);
-    if (be_app) be_app->PostMessage(B_QUIT_REQUESTED);
+    (void)sig;
+    gShutdownRequested = 1;
 }
 
 int main() {

@@ -27,11 +27,9 @@ GetOpusApi() {
     static OpusApi api = []() {
         OpusApi a;
         memset(&a, 0, sizeof(a));
-        a.dl = dlopen("libopus.so.0", RTLD_LAZY | RTLD_LOCAL);
+        a.dl = dlopen("/boot/system/lib/libopus.so.0", RTLD_LAZY | RTLD_LOCAL);
         if (!a.dl)
-            a.dl = dlopen("/boot/system/lib/libopus.so.0", RTLD_LAZY | RTLD_LOCAL);
-        if (!a.dl)
-            a.dl = dlopen("libopus.so", RTLD_LAZY | RTLD_LOCAL);
+            a.dl = dlopen("libopus.so.0", RTLD_LAZY | RTLD_LOCAL);
         if (!a.dl)
             return a;
 
@@ -42,6 +40,10 @@ GetOpusApi() {
 
         a.ready = (a.encoder_create != nullptr && a.encoder_destroy != nullptr
                    && a.encode_float != nullptr);
+        if (!a.ready) {
+            dlclose(a.dl);
+            a.dl = nullptr;
+        }
         return a;
     }();
     return api;
@@ -104,7 +106,7 @@ OpusAudioEncoder::Shutdown() {
 
 int32
 OpusAudioEncoder::EncodeFloat(const float *pcm, int32 frameSamples, uint8 *outBuf, size_t outCap) {
-    if (!fEncoder || !pcm || !outBuf || outCap == 0)
+    if (!fEncoder || !pcm || !outBuf || outCap == 0 || frameSamples <= 0 || outCap > INT32_MAX)
         return -1;
     const OpusApi &api = GetOpusApi();
     if (!api.ready)

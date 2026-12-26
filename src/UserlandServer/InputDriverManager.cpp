@@ -2,19 +2,18 @@
  * InputDriverManager.cpp
  */
 #include "InputDriverManager.h"
-#include <Entry.h>
-#include <Path.h>
-#include <File.h>
-#include <Directory.h>
-#include <FindDirectory.h>
-#include <Roster.h>
 #include <Application.h>
+#include <Directory.h>
+#include <Entry.h>
+#include <File.h>
+#include <FindDirectory.h>
+#include <Messenger.h>
+#include <Path.h>
+#include <Roster.h>
 #include <stdio.h>
-#include <stdlib.h> // for system()
 
 #define DRIVER_NAME "VirtualMouse"
 #define DRIVER_FILENAME "virtual_input_server_addon.so"
-
 
 InputDriverManager::InputDriverManager() = default;
 
@@ -22,9 +21,10 @@ InputDriverManager::~InputDriverManager() = default;
 
 status_t
 InputDriverManager::InstallDriver() {
-    // 1. Find Source Driver (adjacent to executable)
+    if (!be_app) return B_NO_INIT;
+
     app_info info;
-    be_app->GetAppInfo(&info);
+    if (be_app->GetAppInfo(&info) != B_OK) return B_ERROR;
     BPath srcPath(&info.ref);
     srcPath.GetParent(&srcPath);
     srcPath.Append(DRIVER_FILENAME);
@@ -35,34 +35,51 @@ InputDriverManager::InstallDriver() {
         return B_ENTRY_NOT_FOUND;
     }
 
-    // 2. Find Destination Directory
-    BPath destPath;
-    if (find_directory(B_USER_NONPACKAGED_ADDONS_DIRECTORY, &destPath) != B_OK)
+    BPath destDir;
+    if (find_directory(B_USER_NONPACKAGED_ADDONS_DIRECTORY, &destDir) != B_OK)
         return B_ERROR;
 
-    destPath.Append("input_server/devices");
-    create_directory(destPath.Path(), 0755); // Ensure exists
+    destDir.Append("input_server/devices");
+    create_directory(destDir.Path(), 0755);
 
+    BPath destPath(destDir);
     destPath.Append(DRIVER_NAME);
+
+    BPath tmpPath(destDir);
+    tmpPath.Append(DRIVER_NAME ".tmp");
 
     printf("Installing driver to: %s\n", destPath.Path());
 
-    // 3. Copy File
-    // Simple copy using BFile
     BFile srcFile(&srcEntry, B_READ_ONLY);
     if (srcFile.InitCheck() != B_OK) return srcFile.InitCheck();
 
-    BFile destFile(destPath.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
-    if (destFile.InitCheck() != B_OK) return destFile.InitCheck();
+    BFile tmpFile(tmpPath.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+    if (tmpFile.InitCheck() != B_OK) return tmpFile.InitCheck();
 
-    off_t size;
-    srcFile.GetSize(&size);
-    void *buffer = malloc(size);
-    srcFile.Read(buffer, size);
-    destFile.Write(buffer, size);
-    free(buffer);
+    uint8 buf[65536];
+    ssize_t nRead;
+    while ((nRead = srcFile.Read(buf, sizeof(buf))) > 0) {
+        ssize_t written = 0;
+        while (written < nRead) {
+            ssize_t w = tmpFile.Write(buf + written, (size_t)(nRead - written));
+            if (w <= 0) {
+                BEntry(tmpPath.Path()).Remove();
+                return B_IO_ERROR;
+            }
+            written += w;
+        }
+    }
+    if (nRead < 0) {
+        BEntry(tmpPath.Path()).Remove();
+        return (status_t)nRead;
+    }
 
-    // 4. Restart Input Server
+    BEntry tmpEntry(tmpPath.Path());
+    if (tmpEntry.Rename(destPath.Path(), true) != B_OK) {
+        tmpEntry.Remove();
+        return B_IO_ERROR;
+    }
+
     return _RestartInputServer();
 }
 
@@ -80,7 +97,6 @@ InputDriverManager::UninstallDriver() {
         printf("Removing driver: %s\n", destPath.Path());
         destEntry.Remove();
     } else {
-        printf("Driver not found, skipping removal.\n");
         return B_OK;
     }
 
@@ -90,20 +106,17 @@ InputDriverManager::UninstallDriver() {
 status_t
 InputDriverManager::_RestartInputServer() {
     printf("Restarting Input Server...\n");
-    // Using system() is simplest way to invoke the server with flags
-    // "/system/servers/input_server -q" quits it.
-    // The system (Launch Daemon) should restart it automatically?
-    // Or we might need to launch it.
+    BMessenger inputServer("application/x-vnd.Be-input_server");
+    if (inputServer.IsValid()) {
+        inputServer.SendMessage(B_QUIT_REQUESTED);
+    }
 
-    int ret = system("/system/servers/input_server -q");
-
-    // Wait a moment
-    snooze(1000000); // 1s
+    snooze(1000000);
 
     if (!be_roster->IsRunning("application/x-vnd.Be-input_server")) {
         printf("Input Server not running, launching...\n");
         be_roster->Launch("application/x-vnd.Be-input_server");
     }
 
-    return (ret == 0) ? B_OK : B_ERROR;
+    return B_OK;
 }
