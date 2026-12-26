@@ -6,6 +6,7 @@
 #include <MediaEventLooper.h>
 #include <MediaNode.h>
 #include <MediaRoster.h>
+#include <vector>
 
 #include "AudioFramer.h"
 #include "OpusEncoder.h"
@@ -49,7 +50,18 @@ public:
                                    int32 changeTag, const media_format &format) override;
 
 private:
+    struct SavedMuteParam {
+        int32 id;
+        int32 value;
+    };
+
+    struct SavedGainParam {
+        int32 id;
+        std::vector<float> values;
+    };
+
     void _EncodeAndBroadcast(const float *pcm, size_t frames);
+    void _SetHostOutputMuted(bool mute);
 
     NetworkServer *fNetworkServer;
     OpusAudioEncoder fOpus;
@@ -62,6 +74,11 @@ private:
     bool fRegistered;
     bool fConnected;
     volatile bool fEnabled;
+
+    bool fHostOutputMuted;
+    media_node fMutedOutputNode;
+    std::vector<SavedMuteParam> fSavedMutes;
+    std::vector<SavedGainParam> fSavedGains;
 };
 
 #endif // AUDIO_CAPTURE_H
