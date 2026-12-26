@@ -1210,25 +1210,33 @@
                 audioGain.connect(audioCtx.destination);
             }
             if (audioCtx.state === 'suspended') {
-                audioCtx.resume().then(() => {
+                const onResumed = () => {
                     const b = document.getElementById('audio-status-badge');
                     if (b && document.getElementById('opt-audio-enable')?.checked) {
                         b.textContent = 'Opus 48kHz';
                     }
-                }).catch(() => { });
-                const resumeOnGesture = () => {
-                    if (audioCtx && audioCtx.state === 'suspended') {
-                        audioCtx.resume().then(() => {
-                            const b = document.getElementById('audio-status-badge');
-                            if (b && document.getElementById('opt-audio-enable')?.checked) {
-                                b.textContent = 'Opus 48kHz';
-                            }
-                        }).catch(() => { });
-                    }
+                    window.removeEventListener('pointerdown', resumeOnGesture, true);
+                    window.removeEventListener('mousedown', resumeOnGesture, true);
+                    window.removeEventListener('click', resumeOnGesture, true);
+                    window.removeEventListener('keydown', resumeOnGesture, true);
                 };
-                window.addEventListener('pointerdown', resumeOnGesture, { once: true, capture: true });
-                window.addEventListener('mousedown', resumeOnGesture, { once: true, capture: true });
-                window.addEventListener('keydown', resumeOnGesture, { once: true, capture: true });
+                const resumeOnGesture = () => {
+                    if (!audioCtx) return;
+                    if (audioCtx.state === 'running') {
+                        onResumed();
+                        return;
+                    }
+                    audioCtx.resume().then(() => {
+                        if (audioCtx && audioCtx.state === 'running') onResumed();
+                    }).catch(() => { });
+                };
+                audioCtx.resume().then(() => {
+                    if (audioCtx && audioCtx.state === 'running') onResumed();
+                }).catch(() => { });
+                window.addEventListener('pointerdown', resumeOnGesture, true);
+                window.addEventListener('mousedown', resumeOnGesture, true);
+                window.addEventListener('click', resumeOnGesture, true);
+                window.addEventListener('keydown', resumeOnGesture, true);
             }
             updateAudioVolume();
 
@@ -1928,9 +1936,8 @@
                 document.getElementById('opt-audio-volume').value = localStorage.getItem('haiku_audio_volume');
                 updateAudioVolume();
             }
-            if (localStorage.getItem('haiku_audio_enabled') !== null) {
-                document.getElementById('opt-audio-enable').checked = (localStorage.getItem('haiku_audio_enabled') === 'true');
-            }
+            const savedAudio = localStorage.getItem('haiku_audio_enabled');
+            document.getElementById('opt-audio-enable').checked = (savedAudio === null) ? true : (savedAudio === 'true');
         }
 
         // Attach listeners
