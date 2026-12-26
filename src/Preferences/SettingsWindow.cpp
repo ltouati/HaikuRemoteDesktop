@@ -23,7 +23,7 @@
 
 
 SettingsWindow::SettingsWindow(Settings* settings)
-    : BWindow(BRect(100, 100, 600, 500), "Settings", B_TITLED_WINDOW, B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS),
+    : BWindow(BRect(100, 100, 600, 500), "Desktop Sharing", B_TITLED_WINDOW, B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS),
       fSettings(settings) {
 
     // Port Input

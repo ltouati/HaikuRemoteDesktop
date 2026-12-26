@@ -33,7 +33,6 @@ add_custom_target(package_haiku
     # 2. Create Directory Structure
     COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/apps/HaikuRemoteDesktop
     COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/add-ons/input_server/devices
-    COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/data/deskbar/menu/Applications
     COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/preferences
     COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/data/deskbar/menu/Preferences
     
@@ -51,9 +50,8 @@ add_custom_target(package_haiku
     # 5. Copy License
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/LICENSE ${STAGING_DIR}/MIT
 
-    # 6. Create Deskbar Symlink
-    COMMAND ${CMAKE_COMMAND} -E create_symlink ../../../../apps/HaikuRemoteDesktop/HaikuRemoteDesktop ${STAGING_DIR}/data/deskbar/menu/Applications/HaikuRemoteDesktop
-    COMMAND ${CMAKE_COMMAND} -E create_symlink ../../../../preferences/HaikuRemoteDesktopPreferences ${STAGING_DIR}/data/deskbar/menu/Preferences/HaikuRemoteDesktopPreferences
+    # 6. Create Deskbar Preferences Symlink ("Desktop Sharing")
+    COMMAND ${CMAKE_COMMAND} -E create_symlink "../../../../preferences/HaikuRemoteDesktopPreferences" "${STAGING_DIR}/data/deskbar/menu/Preferences/Desktop Sharing"
     
     # 7. Create Package (Remove -b flag!)
     COMMAND package create -v -i ${CMAKE_BINARY_DIR}/PackageInfo -C ${STAGING_DIR} ${CMAKE_BINARY_DIR}/${PACKAGE_NAME}
