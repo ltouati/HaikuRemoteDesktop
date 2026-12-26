@@ -27,6 +27,8 @@ VideoEncoder::VideoEncoder()
       fCurrentNal(0),
       fInitialized(false),
       fFps(30),
+      fEncWidth(0),
+      fEncHeight(0),
       fCodecName("h264") {
     memset(&fCodec, 0, sizeof(fCodec));
     memset(&fX264Param, 0, sizeof(fX264Param));
@@ -77,6 +79,8 @@ VideoEncoder::Init(const int width, const int height, int32 bitrateKbps,
     if (fps < 1) fps = 30;
     if (fps > 120) fps = 120;
     fFps = fps;
+    fEncWidth = width;
+    fEncHeight = height;
     fCodecName = (codec && codec[0] != '\0') ? codec : "h264";
 
     // 1. Try Reverse-Venus VA-API hardware encoder first for supported codecs

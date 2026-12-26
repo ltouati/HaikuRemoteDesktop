@@ -373,9 +373,14 @@ private:
         hwCodecs << "]";
 
         // Send Init Config to Client
+        int32 encW = fVideoEncoder->EncodedWidth();
+        int32 encH = fVideoEncoder->EncodedHeight();
+        if (encW <= 0) encW = fScreenCapture->Width();
+        if (encH <= 0) encH = fScreenCapture->Height();
+
         BString config;
-        config << "{\"type\": \"init\", \"width\": " << fScreenCapture->Width()
-                << ", \"height\": " << fScreenCapture->Height()
+        config << "{\"type\": \"init\", \"width\": " << encW
+                << ", \"height\": " << encH
                 << ", \"codec\": \"" << fVideoEncoder->GetCodecName() << "\""
                 << ", \"backend\": \"" << fVideoEncoder->GetBackendName() << "\""
                 << ", \"kmsCapture\": " << (fVideoEncoder->UsesKmsCapture() ? "true" : "false")

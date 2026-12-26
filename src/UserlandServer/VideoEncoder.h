@@ -38,6 +38,8 @@ public:
     bool UsesKmsCapture() const { return fUseVenus && fVenusEncoder.UsesKmsCapture(); }
     bool LastFrameUnchanged() const { return fLastFrameUnchanged; }
     bool HasPendingResize(int32 *outWidth, int32 *outHeight) const;
+    int32 EncodedWidth() const { return fUseVenus ? fVenusEncoder.EncWidth() : fEncWidth; }
+    int32 EncodedHeight() const { return fUseVenus ? fVenusEncoder.EncHeight() : fEncHeight; }
     uint32_t GetVenusCodecMask() const { return fVenusEncoder.SupportedCodecMask(); }
 
     // H.264 Specific
@@ -78,6 +80,8 @@ private:
 
     bool fInitialized;
     int32 fFps;
+    int32 fEncWidth;
+    int32 fEncHeight;
 
     BString fCodecName;
 };

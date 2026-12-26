@@ -56,6 +56,8 @@ public:
 
     int32 Width() const { return fWidth; }
     int32 Height() const { return fHeight; }
+    int32 EncWidth() const { return fEncWidth; }
+    int32 EncHeight() const { return fEncHeight; }
     int32 ActualWidth() const { return fActualWidth; }
     int32 ActualHeight() const { return fActualHeight; }
 
@@ -81,6 +83,8 @@ private:
 
     int32 fWidth;
     int32 fHeight;
+    int32 fEncWidth;
+    int32 fEncHeight;
     int32 fActualWidth;
     int32 fActualHeight;
     int32 fBitrateKbps;

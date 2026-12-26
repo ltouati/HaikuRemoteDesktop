@@ -255,6 +255,8 @@ VenusEncoder::VenusEncoder()
       fHwActive(false),
       fWidth(0),
       fHeight(0),
+      fEncWidth(0),
+      fEncHeight(0),
       fActualWidth(0),
       fActualHeight(0),
       fBitrateKbps(2000),
@@ -472,13 +474,28 @@ VenusEncoder::Init(int width, int height, int32 bitrateKbps, int32 fps,
     if (fps < 1) fps = 30;
     if (bitrateKbps < 250) bitrateKbps = 2000;
 
+    // Cap encode dimensions on legacy Intel i965 (Haswell/IvyBridge gen7/7.5 MFC
+    // overflows and hangs vcs0 above 1920x1080). GPU VPP scales cleanly on-device.
+    int32 encW = width;
+    int32 encH = height;
+    bool isLegacyI965 = (strstr(fDriverName, "i965") != nullptr);
+    if (isLegacyI965 && (encW > 1920 || encH > 1080)) {
+        double scaleW = 1920.0 / (double)encW;
+        double scaleH = 1080.0 / (double)encH;
+        double scale = (scaleW < scaleH) ? scaleW : scaleH;
+        encW = ((int32)(encW * scale)) & ~15;
+        encH = ((int32)(encH * scale)) & ~15;
+        if (encW < 64) encW = 64;
+        if (encH < 64) encH = 64;
+    }
+
     VenusCmdVideoEncSessionCreate cmd;
     memset(&cmd, 0, sizeof(cmd));
     cmd.codec = codecId;
     cmd.src_width = (uint32_t)width;
     cmd.src_height = (uint32_t)height;
-    cmd.enc_width = (uint32_t)width;
-    cmd.enc_height = (uint32_t)height;
+    cmd.enc_width = (uint32_t)encW;
+    cmd.enc_height = (uint32_t)encH;
     cmd.in_pixfmt = kVenusPixfmtBGRA32;
     cmd.bitrate_kbps = (uint32_t)bitrateKbps;
     cmd.fps_num = (uint32_t)fps;
@@ -512,6 +529,8 @@ VenusEncoder::Init(int width, int height, int32 bitrateKbps, int32 fps,
     fHwActive = (rsp.hw_active != 0);
     fWidth = width;
     fHeight = height;
+    fEncWidth = encW;
+    fEncHeight = encH;
     fActualWidth = width;
     fActualHeight = height;
     fBitrateKbps = bitrateKbps;
@@ -545,8 +564,8 @@ VenusEncoder::Init(int width, int height, int32 bitrateKbps, int32 fps,
     }
 
     fInitialized = true;
-    printf("VenusEncoder: active (%s, codec=%s, %dx%d @ %dfps %dkbps, driver='%s')\n",
-           fBackendLabel, codec, width, height, fps, bitrateKbps, fDriverName);
+    printf("VenusEncoder: active (%s, codec=%s, %dx%d -> %dx%d @ %dfps %dkbps, driver='%s')\n",
+           fBackendLabel, codec, width, height, encW, encH, fps, bitrateKbps, fDriverName);
     fflush(stdout);
     return B_OK;
 }

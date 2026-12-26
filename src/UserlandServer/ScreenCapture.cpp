@@ -44,22 +44,11 @@ ScreenCapture::Init() {
         return B_NO_MEMORY;
     }
 
-    // Default to ReadBitmap until DirectConnected proves we have the real
-    // hardware framebuffer (non-composited mode).
     fUseDirect = false;
     fScreenBits = (uint8 *) fBitmap->Bits();
     fRowBytes = (uint32) fBitmap->BytesPerRow();
     fFormat = fBitmap->ColorSpace();
     fLock.Unlock();
-
-    if (Lock()) {
-        MoveTo(0, 0);
-        ResizeTo(0, 0);
-        if (IsHidden())
-            Show();
-        SendBehind(nullptr);
-        Unlock();
-    }
 
     return B_OK;
 }
