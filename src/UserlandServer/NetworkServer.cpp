@@ -352,10 +352,14 @@ NetworkServer::_FlushClientLocked(ClientState *client) {
             return true; // Retry on next select() write readiness
         }
 
+        client->closing = true;
         return false; // Hard socket / TLS error
     }
     if (client->closeAfterFlush) {
-        SSL_shutdown(client->ssl);
+        if (!client->closing) {
+            SSL_shutdown(client->ssl);
+            client->closing = true;
+        }
         return false;
     }
     return true;
@@ -644,7 +648,9 @@ NetworkServer::ProcessEvents() {
                         }
                         break;
                     }
-                    SSL_shutdown(client->ssl);
+                    if (!client->closing && client->ssl && client->sslAccepted) {
+                        SSL_shutdown(client->ssl);
+                    }
                     _RemoveClientLocked(i);
                     clientRemoved = true;
                     break;

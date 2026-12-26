@@ -422,17 +422,20 @@ void SettingsWindow::MessageReceived(BMessage* msg) {
 					"OK"))->Go();
 				break;
 			}
-			fSettings->SetPort((uint16)portVal);
 
-			if (fRequireAuth->Value() == B_CONTROL_ON) {
-				const char* pw = fPasswordInput->Text();
+			bool wantAuth = (fRequireAuth->Value() == B_CONTROL_ON);
+			const char* pw = fPasswordInput->Text();
+			if (wantAuth && (!pw || pw[0] == '\0') && !fSettings->HasPassword()) {
+				(new BAlert("Password Required",
+					"Please enter a password or PIN, or uncheck 'Require a password or PIN to connect'.",
+					"OK"))->Go();
+				break;
+			}
+
+			fSettings->SetPort((uint16)portVal);
+			if (wantAuth) {
 				if (pw && pw[0] != '\0') {
 					fSettings->SetPassword(pw);
-				} else if (!fSettings->HasPassword()) {
-					(new BAlert("Password Required",
-						"Please enter a password or PIN, or uncheck 'Require a password or PIN to connect'.",
-						"OK"))->Go();
-					break;
 				}
 			} else {
 				fSettings->ClearPassword();
