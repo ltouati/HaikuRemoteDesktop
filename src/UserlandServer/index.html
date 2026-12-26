@@ -55,7 +55,7 @@
     </div>
 
     <!-- Main Content (Canvas) -->
-    <main class="flex-1 flex items-center justify-center relative transition-all duration-300 ease-in-out"
+    <main class="flex-1 min-w-0 min-h-0 h-full overflow-hidden flex items-center justify-center relative transition-all duration-300 ease-in-out"
         id="main-container">
 
         <!-- Loading State -->
@@ -101,10 +101,10 @@
 
         <!-- Canvas -->
         <video id="screen" autoplay muted playsinline class="hidden"></video>
-        <div class="relative w-full h-full flex items-center justify-center p-6" id="canvas-wrapper">
-            <div class="relative group">
+        <div class="relative w-full h-full min-w-0 min-h-0 overflow-hidden flex p-6" id="canvas-wrapper">
+            <div class="relative group m-auto shrink-0">
                 <canvas id="screenCanvas"
-                    class="max-w-full max-h-full shadow-2xl ring-1 ring-white/10 cursor-none rendering-pixelated rounded-3xl"></canvas>
+                    class="block max-w-full max-h-full shadow-2xl ring-1 ring-white/10 cursor-none rendering-pixelated rounded-3xl"></canvas>
 
                 <!-- Sidebar Toggle Button (Floating Chevron) - Overlay on Canvas Edge -->
                 <button id="sidebar-toggle" onclick="toggleSidebar(); this.blur()"
@@ -410,6 +410,17 @@
         }
 
         // --- View Options ---
+        function computeFittedCanvasSize(srcW, srcH, availW, availH) {
+            if (!(srcW > 0) || !(srcH > 0) || !(availW > 0) || !(availH > 0)) {
+                return null;
+            }
+            const scale = Math.min(availW / srcW, availH / srcH);
+            return {
+                width: Math.max(1, Math.floor(srcW * scale)),
+                height: Math.max(1, Math.floor(srcH * scale))
+            };
+        }
+
         document.addEventListener('fullscreenchange', handleFullscreenChange);
 
         function handleFullscreenChange() {
@@ -421,11 +432,8 @@
                 wrapper.classList.remove('p-6');
                 wrapper.classList.add('p-0');
 
-                // Force stretch to fill screen
-                canvas.classList.remove('rounded-3xl', 'shadow-2xl', 'ring-1', 'max-w-full', 'max-h-full');
-                canvas.classList.add('rounded-none', 'w-full', 'h-full');
-                canvas.style.width = '100vw'; // Override inline styles from updateFit
-                canvas.style.height = '100vh';
+                canvas.classList.remove('rounded-3xl', 'shadow-2xl', 'ring-1');
+                canvas.classList.add('rounded-none');
             } else {
                 // Restore Windowed Look
                 wrapper.classList.add('p-6');
@@ -433,26 +441,35 @@
 
                 // Restore normal fitting styles
                 canvas.classList.add('rounded-3xl', 'shadow-2xl', 'ring-1');
-                canvas.classList.remove('rounded-none', 'w-full', 'h-full');
-
-                // Re-apply fit logic to reset inline styles
-                updateFit();
+                canvas.classList.remove('rounded-none');
             }
+
+            updateFit(false);
+            requestAnimationFrame(() => updateFit(false));
         }
 
         let resizeTimeout;
         window.addEventListener('resize', () => {
-            updateFit();
+            updateFit(true);
         });
 
-        function updateFit() {
+        if (typeof ResizeObserver !== 'undefined') {
+            const wrapperEl = document.getElementById('canvas-wrapper');
+            if (wrapperEl) {
+                new ResizeObserver(() => updateFit(false)).observe(wrapperEl);
+            }
+        }
+
+        function updateFit(triggerRemoteResize = true) {
             const resizeRemote = document.getElementById('opt-resize-remote').checked;
             const scaleLocal = document.getElementById('opt-scale-local').checked;
 
+            const wrapper = document.getElementById('canvas-wrapper');
             const canvas = document.getElementById('screenCanvas');
+            if (!wrapper || !canvas) return;
 
             // 1. Remote Resizing Logic
-            if (resizeRemote) {
+            if (resizeRemote && triggerRemoteResize) {
                 // Debounce resolution change
                 clearTimeout(resizeTimeout);
                 resizeTimeout = setTimeout(() => {
@@ -460,36 +477,37 @@
                 }, 500);
             }
 
+            const srcW = (canvas.width > 0 ? canvas.width : window.width) || 0;
+            const srcH = (canvas.height > 0 ? canvas.height : window.height) || 0;
+            const isFullscreen = !!document.fullscreenElement;
+
             // 2. Local Scaling Logic
-            // If we resize remote, we implicitly want to scale local to fit the new size 1:1,
-            // but if the window changes size, we want the canvas to follow until the next resize triggers.
-            // OR the user might want native 1:1 but resizing remote.
-            // Usually "Resize Remote" implies "Make remote size == window size", so it fits perfectly 1:1.
-            // "Scale Local" means "Squash remote size into window size".
-
-            if (scaleLocal || resizeRemote) {
-                // Constrain to window
-                canvas.style.width = 'auto';
-                canvas.style.height = 'auto';
+            if (scaleLocal || resizeRemote || isFullscreen) {
+                wrapper.classList.add('overflow-hidden');
+                wrapper.classList.remove('overflow-auto');
                 canvas.classList.add('max-w-full', 'max-h-full');
+
+                const style = window.getComputedStyle(wrapper);
+                const padX = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
+                const padY = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+                const availW = Math.max(0, wrapper.clientWidth - padX);
+                const availH = Math.max(0, wrapper.clientHeight - padY);
+
+                const fitted = computeFittedCanvasSize(srcW, srcH, availW, availH);
+                if (fitted) {
+                    canvas.style.width = fitted.width + 'px';
+                    canvas.style.height = fitted.height + 'px';
+                } else {
+                    canvas.style.width = 'auto';
+                    canvas.style.height = 'auto';
+                }
             } else {
-                // Native size (might overflow) - Actual 1:1 Pixel Mapping
-                // Use video source dimensions or last known width/height
-                // We can use style.width to force it
-                canvas.style.width = window.width ? window.width + 'px' : 'auto'; // Fallback
-                canvas.style.height = window.height ? window.height + 'px' : 'auto';
-
-                // Using internal tracking of remote resolution if possible
-                // For now, let's just remove max constraints and let it flow.
-                // But we need to ensure it doesn't shrink.
+                // Native 1:1 Pixel Mapping (scrollable if larger than viewport)
+                wrapper.classList.remove('overflow-hidden');
+                wrapper.classList.add('overflow-auto');
                 canvas.classList.remove('max-w-full', 'max-h-full');
-
-                // Explicitly set size to match video buffer if known?
-                // The canvas is drawn from video, so its internal resolution is set in drawFrame/init.
-                // We just need to ensure CSS doesn't shrink it.
-                // setting width/height to auto without max-width should default to intrinsic size of canvas (which is set to window.width/height in init)
-                canvas.style.width = '';
-                canvas.style.height = '';
+                canvas.style.width = srcW > 0 ? srcW + 'px' : '';
+                canvas.style.height = srcH > 0 ? srcH + 'px' : '';
             }
         }
 
@@ -1163,6 +1181,7 @@
             if (useWebCodecs) {
                 canvas.width = window.width;
                 canvas.height = window.height;
+                updateFit(false);
 
                 decoder = new VideoDecoder({
                     output: (frame) => {
@@ -1202,6 +1221,7 @@
             muxer = new WebMBuilder(window.width, window.height, codec);
             canvas.width = window.width;
             canvas.height = window.height;
+            updateFit(false);
             queue = [];
 
             // Full Reset Strategy to avoid QuotaExceededError and InvalidStateError
