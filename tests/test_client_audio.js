@@ -33,5 +33,7 @@ assert(html.includes('id="opt-audio-volume"'), 'Expected audio volume slider in 
 assert(scripts.includes('AudioDecoder'), 'Expected WebCodecs AudioDecoder support');
 assert(scripts.includes('payload.audio') && scripts.includes('cleanPayload.type = 9'),
     'Expected sendEvent() to route payload.audio as InputEvent type 9');
+assert(scripts.includes("haiku_audio_enabled") && scripts.includes("haiku_audio_volume"),
+    'Expected audio preferences to be persisted in localStorage');
 
 console.log('[PASS] test_client_audio.js');

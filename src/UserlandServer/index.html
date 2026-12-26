@@ -1210,7 +1210,24 @@
                 audioGain.connect(audioCtx.destination);
             }
             if (audioCtx.state === 'suspended') {
-                audioCtx.resume().catch(() => { });
+                audioCtx.resume().then(() => {
+                    const b = document.getElementById('audio-status-badge');
+                    if (b && document.getElementById('opt-audio-enable')?.checked) {
+                        b.textContent = 'Opus 48kHz';
+                    }
+                }).catch(() => { });
+                const resumeOnGesture = () => {
+                    if (audioCtx && audioCtx.state === 'suspended') {
+                        audioCtx.resume().then(() => {
+                            const b = document.getElementById('audio-status-badge');
+                            if (b && document.getElementById('opt-audio-enable')?.checked) {
+                                b.textContent = 'Opus 48kHz';
+                            }
+                        }).catch(() => { });
+                    }
+                };
+                window.addEventListener('pointerdown', resumeOnGesture, { once: true });
+                window.addEventListener('keydown', resumeOnGesture, { once: true });
             }
             updateAudioVolume();
 
@@ -1274,7 +1291,11 @@
             });
 
             const badge = document.getElementById('audio-status-badge');
-            if (badge) badge.textContent = 'Opus 48kHz';
+            if (badge) {
+                badge.textContent = (audioCtx && audioCtx.state === 'suspended')
+                    ? 'Click to unmute'
+                    : 'Opus 48kHz';
+            }
             return true;
         }
 
@@ -1483,6 +1504,9 @@
                 sendCodecChange();
                 sendQualityChange(false);
                 updateFit();
+                if (document.getElementById('opt-audio-enable')?.checked) {
+                    toggleAudio();
+                }
 
                 // Start Ping Loop
                 if (window.pingInterval) clearInterval(window.pingInterval);
@@ -1876,6 +1900,8 @@
             localStorage.setItem('haiku_resize_remote', document.getElementById('opt-resize-remote').checked);
             localStorage.setItem('haiku_scale_local', document.getElementById('opt-scale-local').checked);
             localStorage.setItem('haiku_smooth', document.getElementById('opt-smooth').checked);
+            localStorage.setItem('haiku_audio_enabled', document.getElementById('opt-audio-enable').checked);
+            localStorage.setItem('haiku_audio_volume', document.getElementById('opt-audio-volume').value);
         }
 
         function loadSettings() {
@@ -1896,6 +1922,13 @@
                 document.getElementById('opt-smooth').checked = (localStorage.getItem('haiku_smooth') === 'true');
                 updateSmoothing(); // Apply immediately
             }
+            if (localStorage.getItem('haiku_audio_volume') !== null) {
+                document.getElementById('opt-audio-volume').value = localStorage.getItem('haiku_audio_volume');
+                updateAudioVolume();
+            }
+            if (localStorage.getItem('haiku_audio_enabled') !== null) {
+                document.getElementById('opt-audio-enable').checked = (localStorage.getItem('haiku_audio_enabled') === 'true');
+            }
         }
 
         // Attach listeners
@@ -1907,6 +1940,9 @@
         document.getElementById('opt-resize-remote').addEventListener('change', saveSettings);
         document.getElementById('opt-scale-local').addEventListener('change', saveSettings);
         document.getElementById('opt-smooth').addEventListener('change', saveSettings);
+        document.getElementById('opt-audio-enable').addEventListener('change', saveSettings);
+        document.getElementById('opt-audio-volume').addEventListener('change', saveSettings);
+        document.getElementById('opt-audio-volume').addEventListener('input', saveSettings);
     </script>
 </body>
 
