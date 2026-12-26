@@ -58,7 +58,8 @@ IsBlockedHomeSubpath(const std::string &normRelDir) {
 
 inline bool
 IsAllowedStaticAsset(const std::string &path) {
-    return path == "/index.html"
+    return path == "/"
+        || path == "/index.html"
         || path == "/style.css"
         || path == "/messages.js"
         || path == "/protobuf.min.js";

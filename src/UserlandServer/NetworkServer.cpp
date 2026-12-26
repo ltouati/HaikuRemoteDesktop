@@ -1282,14 +1282,25 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *headerData, size_t he
             return true;
         }
 
-        // Resolve Path relative to executable
+        // Resolve Path relative to executable (traversing boot/launch symlinks),
+        // with fallback to the standard Haiku package install directory in case
+        // pkgman replaced the package while the server was already running.
         app_info info;
-        be_app->GetAppInfo(&info);
-        BPath filePath(&info.ref);
-        filePath.GetParent(&filePath);
-        filePath.Append(path.String() + 1); // Skip leading '/'
-
-        int fd = open(filePath.Path(), O_RDONLY | O_NOFOLLOW);
+        BPath filePath;
+        int fd = -1;
+        if (be_app->GetAppInfo(&info) == B_OK) {
+            BEntry appEntry(&info.ref, true);
+            if (appEntry.GetPath(&filePath) == B_OK
+                && filePath.GetParent(&filePath) == B_OK
+                && filePath.Append(path.String() + 1) == B_OK) {
+                fd = open(filePath.Path(), O_RDONLY | O_NOFOLLOW);
+            }
+        }
+        if (fd < 0) {
+            filePath.SetTo("/boot/system/apps/HaikuRemoteDesktop");
+            filePath.Append(path.String() + 1);
+            fd = open(filePath.Path(), O_RDONLY | O_NOFOLLOW);
+        }
         struct stat st;
         static constexpr off_t kMaxStaticBytes = 16LL * 1024LL * 1024LL;
         if (fd >= 0 && fstat(fd, &st) == 0 && S_ISREG(st.st_mode)

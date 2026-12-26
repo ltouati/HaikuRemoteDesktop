@@ -67,6 +67,7 @@ static void testFileBrowserSensitiveBlocksAndStaticAllowlist() {
     assert(FileBrowserUtils::IsAllowedStaticAsset("/index.html") == true);
     assert(FileBrowserUtils::IsAllowedStaticAsset("/style.css") == true);
     assert(FileBrowserUtils::IsAllowedStaticAsset("/messages.js") == true);
+    assert(FileBrowserUtils::IsAllowedStaticAsset("/") == true);
     assert(FileBrowserUtils::IsAllowedStaticAsset("/protobuf.min.js") == true);
     assert(FileBrowserUtils::IsAllowedStaticAsset("/HaikuRemoteDesktop") == false);
     assert(FileBrowserUtils::IsAllowedStaticAsset("/server.key") == false);
