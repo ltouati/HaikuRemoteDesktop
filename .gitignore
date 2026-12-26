@@ -42,7 +42,8 @@
 tmp/
 build/
 node_modules/
-.agent
+.agent/*
+!.agent/skills/
 GEMINI.md
 cmake-build*
 build2/
