@@ -23,8 +23,8 @@ RUN mkdir -p /boot/system
 # We include the 'haiku' base package to provide system data (licenses) so 'package create' works.
 RUN HAIKU_REV=$(curl -sI https://eu.hpkg.haiku-os.org/haiku/master/x86_64/current/packages/ | awk -F/ '/^[Ll]ocation:/ {gsub(/\r/, ""); print $(NF-1)}') \
     && wget "https://eu.hpkg.haiku-os.org/haiku/master/x86_64/current/packages/haiku-${HAIKU_REV}-1-x86_64.hpkg" \
-    && wget https://eu.hpkg.haiku-os.org/haikuports/master/x86_64/current/packages/libvpx-1.13.1-1-x86_64.hpkg \
-    && wget https://eu.hpkg.haiku-os.org/haikuports/master/x86_64/current/packages/libvpx_devel-1.13.1-1-x86_64.hpkg \
+    && wget https://eu.hpkg.haiku-os.org/haikuports/master/x86_64/current/packages/libvpx1.16-1.16.0-1-x86_64.hpkg \
+    && wget https://eu.hpkg.haiku-os.org/haikuports/master/x86_64/current/packages/libvpx1.16_devel-1.16.0-1-x86_64.hpkg \
     && wget https://eu.hpkg.haiku-os.org/haikuports/master/x86_64/current/packages/openssl3-3.5.10-1-x86_64.hpkg \
     && wget https://eu.hpkg.haiku-os.org/haikuports/master/x86_64/current/packages/openssl3_devel-3.5.10-1-x86_64.hpkg \
     && wget https://eu.hpkg.haiku-os.org/haikuports/master/x86_64/current/packages/protobuf-3.20.1-1-x86_64.hpkg \
