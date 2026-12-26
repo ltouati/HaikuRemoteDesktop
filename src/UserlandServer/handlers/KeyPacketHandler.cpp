@@ -51,10 +51,7 @@ KeyPacketHandler::Handle(NetworkServer *server, NetworkServer::ClientState *clie
     driverEvent.data.key.key_code = keyCode;
     driverEvent.data.key.key_utf32 = InputValidation::SanitizeUnicodeScalar(charCode);
 
-    port_id inputPort = server->GetInputPort();
-    if (inputPort >= 0) {
-        write_port_etc(inputPort, 0, &driverEvent, sizeof(driverEvent), B_RELATIVE_TIMEOUT, 0);
-    }
+    server->WriteInputPacket(&driverEvent, sizeof(driverEvent));
     server->NotifyInputActivity();
 }
 

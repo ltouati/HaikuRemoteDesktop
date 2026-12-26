@@ -94,6 +94,7 @@ public:
 
     // Accessors for Handlers
     port_id GetInputPort() const { return fInputPort; }
+    status_t WriteInputPacket(const void *data, size_t size);
     int32 GetWebSocketClientCount() const { return fWebSocketClientCount.load(); }
     int32 GetBitrate();
     void SetBitrate(int32 bitrate);

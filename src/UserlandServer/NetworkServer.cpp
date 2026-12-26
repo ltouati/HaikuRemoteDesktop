@@ -1511,6 +1511,29 @@ NetworkServer::SendToClient(ClientState *client, const void *data, size_t len) {
     _WakeSelect();
 }
 
+status_t
+NetworkServer::WriteInputPacket(const void *data, size_t size) {
+    if (!data || size == 0) return B_BAD_VALUE;
+
+    port_id port = fInputPort;
+    if (port < 0) {
+        port = find_port("virtual_mouse_input");
+        if (port >= 0) fInputPort = port;
+    }
+    if (port < 0) return B_NAME_NOT_FOUND;
+
+    status_t err = write_port_etc(port, 0, data, size, B_RELATIVE_TIMEOUT, 0);
+    if (err == B_BAD_PORT_ID) {
+        // VirtualMouse add-on was reloaded (e.g. pkgman upgrade or input_server restart)
+        port_id refreshed = find_port("virtual_mouse_input");
+        fInputPort = refreshed;
+        if (refreshed >= 0) {
+            err = write_port_etc(refreshed, 0, data, size, B_RELATIVE_TIMEOUT, 0);
+        }
+    }
+    return err;
+}
+
 void
 NetworkServer::_HandleInputPacket(ClientState *client, uint8 opcode, const uint8 *data, size_t len) {
     if (opcode == 0x08) {
