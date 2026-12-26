@@ -15,24 +15,10 @@ PingPacketHandler::Handle(NetworkServer *server, NetworkServer::ClientState *cli
 
     if (rtt >= 0) {
         int32 oldBitrate = server->GetBitrate();
-        int32 newBitrate = oldBitrate;
-
-        if (rtt > 150) {
-            // Backoff 20%
-            newBitrate = (int32)(oldBitrate * 0.8);
-            if (newBitrate < 500) newBitrate = 500;
-        } else if (rtt < 50) {
-            // Increase 5%
-            newBitrate = (int32)(oldBitrate * 1.05);
-            if (newBitrate > 8000) newBitrate = 8000;
-        }
-
-        server->SetBitrate(newBitrate);
+        int32 newBitrate = server->AdaptBitrateForRtt(rtt);
 
         // Notify if change is significant (> 50kbps) from the *previous*
         if (abs(newBitrate - oldBitrate) > 50) {
-            // printf("Rate Update: %d kbps (RTT: %d ms)\n", newBitrate, rtt);
-
             BMessage msg(MSG_UPDATE_BITRATE);
             msg.AddInt32("bitrate", newBitrate);
             server->SendMessageToTarget(&msg);

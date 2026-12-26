@@ -245,6 +245,46 @@
                         <option value="hevc">HEVC (HW)</option>
                     </select>
                 </div>
+
+                <!-- Quality Preset -->
+                <div class="flex items-center justify-between pt-2">
+                    <div class="text-sm font-medium text-zinc-200">Quality</div>
+                    <select id="opt-quality" onchange="sendQualityChange(true)" aria-label="Quality Preset"
+                        class="bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs rounded px-2 py-1 outline-none focus:border-indigo-500 cursor-pointer">
+                        <option value="sharp">Sharp Text</option>
+                        <option value="balanced" selected>Balanced</option>
+                        <option value="low">Low Bandwidth</option>
+                    </select>
+                </div>
+
+                <!-- Manual Bitrate Slider -->
+                <div class="space-y-1 pt-1">
+                    <div class="flex items-center justify-between text-xs">
+                        <span class="text-zinc-400">Bitrate Limit</span>
+                        <span id="opt-bitrate-label" class="text-zinc-200 font-mono">Auto</span>
+                    </div>
+                    <input type="range" id="opt-bitrate" min="0" max="25000" step="500" value="0"
+                        oninput="updateBitrateLabel()" onchange="sendQualityChange(false)"
+                        class="w-full accent-indigo-500 cursor-pointer" />
+                </div>
+
+                <!-- Refresh Sharp Frame (IDR) -->
+                <button onclick="sendQualityChange(true); this.blur()"
+                    class="w-full py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-xs text-zinc-200 transition-colors">
+                    Refresh Sharp Frame (IDR)
+                </button>
+
+                <!-- Keyboard Modifier Preset -->
+                <div class="flex items-center justify-between pt-2">
+                    <div class="text-sm font-medium text-zinc-200">Key Mapping</div>
+                    <select id="opt-keymap" onchange="saveSettings()" aria-label="Keyboard Modifier Mapping"
+                        class="bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs rounded px-2 py-1 outline-none focus:border-indigo-500 cursor-pointer">
+                        <option value="auto" selected>Auto</option>
+                        <option value="mac">macOS (Cmd→Cmd)</option>
+                        <option value="pc">PC / Haiku (Alt→Cmd)</option>
+                        <option value="ctrl_as_cmd">PC Muscle (Ctrl→Cmd)</option>
+                    </select>
+                </div>
             </div>
 
             <!-- Quick Keys -->
@@ -264,20 +304,21 @@
                 </div>
             </div>
 
-            <!-- File Transfer -->
+            <!-- File Transfer (/boot/home Browser) -->
             <div class="space-y-2 pt-2 border-t border-zinc-800">
                 <div class="flex items-center justify-between">
-                    <span class="text-sm font-semibold text-zinc-500 uppercase tracking-wider">Files (Desktop)</span>
+                    <span class="text-sm font-semibold text-zinc-500 uppercase tracking-wider">Files</span>
                     <button onclick="refreshFileList(); this.blur()"
                         class="text-xs text-indigo-400 hover:text-indigo-300">Refresh</button>
                 </div>
+                <div id="file-breadcrumbs" class="flex flex-wrap items-center gap-1 text-xs text-zinc-400"></div>
                 <input type="file" id="file-upload-input" multiple class="hidden" onchange="uploadSelectedFiles(this.files); this.value=''" />
                 <button onclick="document.getElementById('file-upload-input').click(); this.blur()"
                     class="w-full py-1.5 bg-zinc-800 hover:bg-indigo-500/20 border border-zinc-700 hover:border-indigo-500/50 rounded-lg text-xs text-zinc-200 transition-colors">
-                    Upload to Desktop (or Drag &amp; Drop)
+                    Upload Here (or Drag &amp; Drop)
                 </button>
-                <div id="desktop-file-list" class="max-h-32 overflow-y-auto space-y-1 text-xs text-zinc-400">
-                    <div class="text-zinc-600 italic">Click Refresh to list Desktop files</div>
+                <div id="desktop-file-list" class="max-h-40 overflow-y-auto space-y-1 text-xs text-zinc-400">
+                    <div class="text-zinc-600 italic">Click Refresh to browse /boot/home</div>
                 </div>
             </div>
 
@@ -672,18 +713,48 @@
             }, 30);
         }
 
+        let currentBrowseDir = "Desktop";
+
+        function renderBreadcrumbs(dir) {
+            const bc = document.getElementById('file-breadcrumbs');
+            if (!bc) return;
+            bc.innerHTML = '';
+            const addCrumb = (label, targetDir) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'hover:text-white underline decoration-zinc-700';
+                btn.textContent = label;
+                btn.onclick = () => { currentBrowseDir = targetDir; refreshFileList(); btn.blur(); };
+                bc.appendChild(btn);
+            };
+            addCrumb('Home', '');
+            if (dir) {
+                const parts = dir.split('/').filter(Boolean);
+                let acc = '';
+                for (const part of parts) {
+                    const sep = document.createElement('span');
+                    sep.className = 'text-zinc-600';
+                    sep.textContent = '/';
+                    bc.appendChild(sep);
+                    acc = acc ? `${acc}/${part}` : part;
+                    addCrumb(part, acc);
+                }
+            }
+        }
+
         async function uploadSelectedFiles(fileList) {
             if (!fileList || fileList.length === 0) return;
+            const targetDir = currentBrowseDir || "Desktop";
             for (const file of fileList) {
-                showToast(`Uploading ${file.name}...`);
+                showToast(`Uploading ${file.name} to /boot/home/${targetDir}...`);
                 try {
-                    const resp = await fetch(`/api/upload?name=${encodeURIComponent(file.name)}`, {
+                    const resp = await fetch(`/api/upload?dir=${encodeURIComponent(targetDir)}&name=${encodeURIComponent(file.name)}`, {
                         method: 'POST',
                         body: file
                     });
                     const res = await resp.json().catch(() => ({ ok: resp.ok }));
                     if (resp.ok && res.ok) {
-                        showToast(`Uploaded ${file.name} to Haiku Desktop`);
+                        showToast(`Uploaded ${file.name}`);
                     } else {
                         showToast(`Upload failed: ${res.error || resp.status}`);
                     }
@@ -698,33 +769,53 @@
             const container = document.getElementById('desktop-file-list');
             if (!container) return;
             try {
-                const resp = await fetch('/api/files');
+                const resp = await fetch(`/api/files?dir=${encodeURIComponent(currentBrowseDir)}`);
                 if (!resp.ok) {
                     container.innerHTML = '<div class="text-red-400">Unable to list files</div>';
                     return;
                 }
-                const files = await resp.json();
+                const data = await resp.json();
+                currentBrowseDir = data.dir || "";
+                renderBreadcrumbs(currentBrowseDir);
+
+                const entries = data.entries || [];
                 container.innerHTML = '';
-                if (!files.length) {
-                    container.innerHTML = '<div class="text-zinc-600 italic">Desktop is empty</div>';
+                if (!entries.length) {
+                    container.innerHTML = '<div class="text-zinc-600 italic">Folder is empty</div>';
                     return;
                 }
-                for (const f of files) {
-                    const row = document.createElement('a');
-                    row.href = `/api/download?name=${encodeURIComponent(f.name)}`;
-                    row.download = f.name;
-                    row.className = 'flex items-center justify-between px-2 py-1 rounded bg-zinc-800/60 hover:bg-zinc-700 text-zinc-200 truncate';
-                    const nameSpan = document.createElement('span');
-                    nameSpan.className = 'truncate pr-2';
-                    nameSpan.textContent = f.name;
-                    const sizeSpan = document.createElement('span');
-                    sizeSpan.className = 'text-zinc-500 font-mono shrink-0';
-                    sizeSpan.textContent = f.size >= 1048576
-                        ? (f.size / 1048576).toFixed(1) + 'M'
-                        : Math.max(1, Math.round(f.size / 1024)) + 'K';
-                    row.appendChild(nameSpan);
-                    row.appendChild(sizeSpan);
-                    container.appendChild(row);
+                for (const f of entries) {
+                    if (f.isDir) {
+                        const row = document.createElement('button');
+                        row.type = 'button';
+                        row.className = 'w-full flex items-center justify-between px-2 py-1 rounded bg-zinc-800/40 hover:bg-zinc-700 text-indigo-300 text-left';
+                        const nameSpan = document.createElement('span');
+                        nameSpan.className = 'truncate pr-2';
+                        nameSpan.textContent = `📁 ${f.name}`;
+                        row.appendChild(nameSpan);
+                        row.onclick = () => {
+                            currentBrowseDir = currentBrowseDir ? `${currentBrowseDir}/${f.name}` : f.name;
+                            refreshFileList();
+                            row.blur();
+                        };
+                        container.appendChild(row);
+                    } else {
+                        const row = document.createElement('a');
+                        row.href = `/api/download?dir=${encodeURIComponent(currentBrowseDir)}&name=${encodeURIComponent(f.name)}`;
+                        row.download = f.name;
+                        row.className = 'flex items-center justify-between px-2 py-1 rounded bg-zinc-800/60 hover:bg-zinc-700 text-zinc-200 truncate';
+                        const nameSpan = document.createElement('span');
+                        nameSpan.className = 'truncate pr-2';
+                        nameSpan.textContent = f.name;
+                        const sizeSpan = document.createElement('span');
+                        sizeSpan.className = 'text-zinc-500 font-mono shrink-0';
+                        sizeSpan.textContent = f.size >= 1048576
+                            ? (f.size / 1048576).toFixed(1) + 'M'
+                            : Math.max(1, Math.round(f.size / 1024)) + 'K';
+                        row.appendChild(nameSpan);
+                        row.appendChild(sizeSpan);
+                        container.appendChild(row);
+                    }
                 }
             } catch (e) {
                 container.innerHTML = '<div class="text-red-400">Error loading files</div>';
@@ -1171,6 +1262,7 @@
                 // Sync UI State
                 sendFpsChange();
                 sendCodecChange();
+                sendQualityChange(false);
                 updateFit();
 
                 // Start Ping Loop
@@ -1348,6 +1440,9 @@
             } else if (payload.fps) {
                 cleanPayload.type = 7;
                 cleanPayload.fps = payload.fps;
+            } else if (payload.quality) {
+                cleanPayload.type = 8;
+                cleanPayload.quality = payload.quality;
             }
 
             const message = InputEvent.create(cleanPayload);
@@ -1397,6 +1492,54 @@
             sendEvent({ fps: { fps: fps } });
         }
 
+        function updateBitrateLabel() {
+            const val = parseInt(document.getElementById('opt-bitrate').value, 10) || 0;
+            const lbl = document.getElementById('opt-bitrate-label');
+            if (lbl) {
+                lbl.textContent = val === 0 ? 'Auto' : `${(val / 1000).toFixed(1)} Mbps`;
+            }
+        }
+
+        function sendQualityChange(requestKeyframe) {
+            const preset = document.getElementById('opt-quality').value;
+            const manualBitrateKbps = parseInt(document.getElementById('opt-bitrate').value, 10) || 0;
+            updateBitrateLabel();
+            sendEvent({
+                quality: {
+                    preset: preset,
+                    manualBitrateKbps: manualBitrateKbps,
+                    requestKeyframe: !!requestKeyframe
+                }
+            });
+        }
+
+        function resolveKeymapPreset(preset) {
+            if (preset && preset !== 'auto') return preset;
+            const plat = (typeof navigator !== 'undefined' && (navigator.platform || navigator.userAgent)) || '';
+            return /Mac|iPhone|iPad/i.test(plat) ? 'mac' : 'pc';
+        }
+
+        function mapClientModifiers(e, preset) {
+            const mode = resolveKeymapPreset(preset);
+            let modifiers = 0;
+            if (e.shiftKey) modifiers |= 0x0001; // B_SHIFT_KEY
+            if (mode === 'mac') {
+                if (e.metaKey) modifiers |= 0x0002;  // B_COMMAND_KEY
+                if (e.ctrlKey) modifiers |= 0x0004;  // B_CONTROL_KEY
+                if (e.altKey)  modifiers |= 0x0008;  // B_OPTION_KEY
+            } else if (mode === 'ctrl_as_cmd') {
+                if (e.ctrlKey) modifiers |= 0x0002;  // B_COMMAND_KEY
+                if (e.altKey)  modifiers |= 0x0004;  // B_CONTROL_KEY
+                if (e.metaKey) modifiers |= 0x0008;  // B_OPTION_KEY
+            } else {
+                // 'pc' (Haiku native: Alt -> Command, Ctrl -> Control, Super -> Option)
+                if (e.altKey)  modifiers |= 0x0002;  // B_COMMAND_KEY
+                if (e.ctrlKey) modifiers |= 0x0004;  // B_CONTROL_KEY
+                if (e.metaKey) modifiers |= 0x0008;  // B_OPTION_KEY
+            }
+            return modifiers;
+        }
+
         let inputSetupDone = false;
 
         function setupInput() {
@@ -1421,12 +1564,8 @@
 
             // Keyboard
             const getModifiers = (e) => {
-                let modifiers = 0;
-                if (e.shiftKey) modifiers |= 0x0001; // B_SHIFT_KEY
-                if (e.ctrlKey) modifiers |= 0x0004;  // B_CONTROL_KEY
-                if (e.altKey) modifiers |= 0x0002;   // B_COMMAND_KEY (Alt)
-                if (e.metaKey) modifiers |= 0x0002;  // B_COMMAND_KEY (Mac Command)
-                return modifiers;
+                const presetEl = document.getElementById('opt-keymap');
+                return mapClientModifiers(e, presetEl ? presetEl.value : 'auto');
             };
 
             const isTypingInUI = () => {
@@ -1497,6 +1636,9 @@
         function saveSettings() {
             localStorage.setItem('haiku_fps', document.getElementById('opt-fps').value);
             localStorage.setItem('haiku_codec', document.getElementById('opt-codec').value);
+            localStorage.setItem('haiku_quality', document.getElementById('opt-quality').value);
+            localStorage.setItem('haiku_bitrate', document.getElementById('opt-bitrate').value);
+            localStorage.setItem('haiku_keymap', document.getElementById('opt-keymap').value);
             localStorage.setItem('haiku_resize_remote', document.getElementById('opt-resize-remote').checked);
             localStorage.setItem('haiku_scale_local', document.getElementById('opt-scale-local').checked);
             localStorage.setItem('haiku_smooth', document.getElementById('opt-smooth').checked);
@@ -1505,6 +1647,10 @@
         function loadSettings() {
             if (localStorage.getItem('haiku_fps')) document.getElementById('opt-fps').value = localStorage.getItem('haiku_fps');
             if (localStorage.getItem('haiku_codec')) document.getElementById('opt-codec').value = localStorage.getItem('haiku_codec');
+            if (localStorage.getItem('haiku_quality')) document.getElementById('opt-quality').value = localStorage.getItem('haiku_quality');
+            if (localStorage.getItem('haiku_bitrate')) document.getElementById('opt-bitrate').value = localStorage.getItem('haiku_bitrate');
+            if (localStorage.getItem('haiku_keymap')) document.getElementById('opt-keymap').value = localStorage.getItem('haiku_keymap');
+            updateBitrateLabel();
 
             if (localStorage.getItem('haiku_resize_remote') !== null) {
                 document.getElementById('opt-resize-remote').checked = (localStorage.getItem('haiku_resize_remote') === 'true');
@@ -1521,6 +1667,9 @@
         // Attach listeners
         document.getElementById('opt-fps').addEventListener('change', saveSettings);
         document.getElementById('opt-codec').addEventListener('change', saveSettings);
+        document.getElementById('opt-quality').addEventListener('change', saveSettings);
+        document.getElementById('opt-bitrate').addEventListener('change', saveSettings);
+        document.getElementById('opt-keymap').addEventListener('change', saveSettings);
         document.getElementById('opt-resize-remote').addEventListener('change', saveSettings);
         document.getElementById('opt-scale-local').addEventListener('change', saveSettings);
         document.getElementById('opt-smooth').addEventListener('change', saveSettings);

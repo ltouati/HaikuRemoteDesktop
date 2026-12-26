@@ -37,6 +37,7 @@ message InputEvent {
         CODEC = 5;
         CLIPBOARD = 6;
         FPS = 7;
+        QUALITY = 8;
     }
 
     EventType type = 1;
@@ -48,6 +49,13 @@ message InputEvent {
     CodecChangeEvent codec = 6;
     ClipboardEvent clipboard = 7;
     FpsChangeEvent fps = 8;
+    QualityEvent quality = 9;
+}
+
+message QualityEvent {
+    string preset = 1;           // "sharp", "balanced", "low"
+    int32 manual_bitrate_kbps = 2; // 0 = auto RTT adaptation
+    bool request_keyframe = 3;   // true = force immediate IDR
 }
 
 message FpsChangeEvent {

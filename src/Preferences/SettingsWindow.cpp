@@ -17,14 +17,39 @@
 #include <Directory.h>
 #include <FindDirectory.h>
 #include <CheckBox.h>
+#include <Clipboard.h>
+#include <Roster.h>
+#include <Messenger.h>
 #include <stdio.h>
 #include <cstdlib>
+#include <cstring>
+#include <ifaddrs.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <net/if.h>
+
+static const char* kServerSignature = "application/x-vnd.Haiku-ScreenCaster";
+static const char* kServerBinaryPath = "/boot/system/apps/HaikuRemoteDesktop/HaikuRemoteDesktop";
 
 
 
 SettingsWindow::SettingsWindow(Settings* settings)
-    : BWindow(BRect(100, 100, 600, 500), "Desktop Sharing", B_TITLED_WINDOW, B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS),
-      fSettings(settings) {
+    : BWindow(BRect(100, 100, 600, 560), "Desktop Sharing", B_TITLED_WINDOW, B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS),
+      fSettings(settings),
+      fStatusView(NULL),
+      fToggleServiceButton(NULL),
+      fUrlControl(NULL),
+      fCopyUrlButton(NULL),
+      fStatusRunner(NULL) {
+
+    // Service Status & Start/Stop Control
+    fStatusView = new BStringView("StatusView", "Status: Checking...");
+    fToggleServiceButton = new BButton("Start Service", new BMessage(MSG_TOGGLE_SERVICE));
+
+    // Connection URL + Copy Button
+    fUrlControl = new BTextControl("Connect URL:", _DetectConnectionUrl().String(), NULL);
+    fUrlControl->TextView()->MakeEditable(false);
+    fCopyUrlButton = new BButton("Copy URL", new BMessage(MSG_COPY_URL));
 
     // Port Input
     BString portStr;
@@ -71,6 +96,15 @@ SettingsWindow::SettingsWindow(Settings* settings)
 
     BLayoutBuilder::Group<>(this, B_VERTICAL, 10)
         .SetInsets(B_USE_WINDOW_INSETS)
+        .AddGroup(B_HORIZONTAL)
+            .Add(fStatusView)
+            .AddGlue()
+            .Add(fToggleServiceButton)
+        .End()
+        .AddGroup(B_HORIZONTAL)
+            .Add(fUrlControl, 1.0f)
+            .Add(fCopyUrlButton)
+        .End()
         .Add(fPortInput)
         .Add(fStartOnBoot)
         .Add(fRequireAuth)
@@ -84,15 +118,88 @@ SettingsWindow::SettingsWindow(Settings* settings)
             .AddGlue()
             .Add(fApplyButton)
         .End();
+
+    _UpdateServiceStatus();
+    fStatusRunner = new BMessageRunner(BMessenger(this), new BMessage(MSG_REFRESH_STATUS), 2000000);
         
     CenterOnScreen();
 }
 
 SettingsWindow::~SettingsWindow() {
+    delete fStatusRunner;
+}
+
+BString SettingsWindow::_DetectConnectionUrl() const {
+    BString ip("localhost");
+    struct ifaddrs* ifaddr = NULL;
+    if (getifaddrs(&ifaddr) == 0) {
+        for (struct ifaddrs* ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
+            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
+                continue;
+            if ((ifa->ifa_flags & IFF_LOOPBACK) != 0 || (ifa->ifa_flags & IFF_UP) == 0)
+                continue;
+            struct sockaddr_in* sin = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr);
+            char buf[INET_ADDRSTRLEN];
+            if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) != NULL
+                && strcmp(buf, "0.0.0.0") != 0) {
+                ip = buf;
+                break;
+            }
+        }
+        freeifaddrs(ifaddr);
+    }
+    BString url;
+    url.SetToFormat("https://%s:%u", ip.String(), fSettings->Port());
+    return url;
+}
+
+void SettingsWindow::_UpdateServiceStatus() {
+    bool running = BMessenger(kServerSignature).IsValid();
+    if (fStatusView) {
+        fStatusView->SetText(running ? "Status: Running" : "Status: Stopped");
+    }
+    if (fToggleServiceButton) {
+        fToggleServiceButton->SetLabel(running ? "Stop Service" : "Start Service");
+    }
+    if (fUrlControl) {
+        fUrlControl->SetText(_DetectConnectionUrl().String());
+    }
 }
 
 void SettingsWindow::MessageReceived(BMessage* msg) {
     switch (msg->what) {
+        case MSG_REFRESH_STATUS:
+            _UpdateServiceStatus();
+            break;
+        case MSG_COPY_URL: {
+            BString url = _DetectConnectionUrl();
+            if (be_clipboard->Lock()) {
+                be_clipboard->Clear();
+                BMessage* clip = be_clipboard->Data();
+                if (clip) {
+                    clip->AddData("text/plain", B_MIME_TYPE, url.String(), url.Length());
+                    be_clipboard->Commit();
+                }
+                be_clipboard->Unlock();
+            }
+            break;
+        }
+        case MSG_TOGGLE_SERVICE: {
+            BMessenger srv(kServerSignature);
+            if (srv.IsValid()) {
+                srv.SendMessage(B_QUIT_REQUESTED);
+            } else {
+                entry_ref ref;
+                if (get_ref_for_path(kServerBinaryPath, &ref) == B_OK) {
+                    be_roster->Launch(&ref);
+                } else {
+                    be_roster->Launch(kServerSignature);
+                }
+            }
+            snooze(300000);
+            _UpdateServiceStatus();
+            break;
+        }
         case MSG_GENERATE_CERTS: {
             BAlert* alert = new BAlert("Confirm", "Are you sure you want to regenerate the certificates? Any manual changes will be lost.", "Cancel", "Regenerate");
             int32 result = alert->Go();

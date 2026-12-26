@@ -8,6 +8,8 @@
 #include "handlers/PacketHandlerFactory.h"
 #include "ScreenCapture.h"
 #include "Settings.h"
+#include "FileBrowserUtils.h"
+#include <algorithm>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -33,7 +35,6 @@ NetworkServer::NetworkServer(port_id inputPort)
       fRunning(false),
       fTarget(BMessenger()),
       fWebSocketClientCount(0),
-      fCurrentBitrate(2000),
       fLock("NetworkLock"),
       fSSLContext(nullptr),
       fLastX(0),
@@ -760,31 +761,37 @@ NetworkServer::_SendHttpResponse(ClientState *client, int statusCode, const char
     }
 }
 
+static std::string
+GetHomeRootDir() {
+    BPath homePath;
+    if (find_directory(B_USER_DIRECTORY, &homePath) == B_OK) {
+        return std::string(homePath.Path());
+    }
+    return "/boot/home";
+}
+
 bool
 NetworkServer::_HandleFileUpload(ClientState *client, const BString &query,
                                  const uint8 *bodyData, size_t bodyLen) {
-    BString safeName = SanitizeFilename(ExtractQueryParam(query, "name"));
-    if (safeName.Length() == 0) {
+    BString rawDir = ExtractQueryParam(query, "dir");
+    if (rawDir.Length() == 0) rawDir = "Desktop";
+    BString rawName = ExtractQueryParam(query, "name");
+    std::string safeName = FileBrowserUtils::SanitizeName(rawName.String());
+    if (safeName.empty()) {
         const char *msg = "{\"ok\":false,\"error\":\"Invalid filename\"}";
         _SendHttpResponse(client, 400, "Bad Request", "application/json", msg, strlen(msg));
         return true;
     }
 
-    BPath destPath;
-    if (find_directory(B_DESKTOP_DIRECTORY, &destPath) != B_OK) {
-        destPath.SetTo("/boot/home/Desktop");
-    }
-    create_directory(destPath.Path(), 0755);
-    destPath.Append(safeName.String());
-
-    BEntry existing(destPath.Path(), false);
-    if (existing.Exists() && existing.IsSymLink()) {
-        const char *msg = "{\"ok\":false,\"error\":\"Refusing to overwrite symlink\"}";
+    std::string fullPath;
+    if (!FileBrowserUtils::ResolveFileInDir(GetHomeRootDir(), rawDir.String(),
+                                            safeName, false, fullPath)) {
+        const char *msg = "{\"ok\":false,\"error\":\"Invalid destination path\"}";
         _SendHttpResponse(client, 403, "Forbidden", "application/json", msg, strlen(msg));
         return true;
     }
 
-    BFile outFile(destPath.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+    BFile outFile(fullPath.c_str(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
     if (outFile.InitCheck() != B_OK) {
         const char *msg = "{\"ok\":false,\"error\":\"Could not create file\"}";
         _SendHttpResponse(client, 500, "Internal Server Error", "application/json", msg, strlen(msg));
@@ -801,72 +808,90 @@ NetworkServer::_HandleFileUpload(ClientState *client, const BString &query,
     }
 
     BNotification notif(B_INFORMATION_NOTIFICATION);
-    notif.SetTitle("Haiku Remote Desktop");
+    notif.SetTitle("Desktop Sharing");
     BString content;
-    content.SetToFormat("File received on Desktop:\n%s", safeName.String());
+    content.SetToFormat("File received:\n%s", fullPath.c_str());
     notif.SetContent(content);
     notif.Send();
 
     BString resp;
-    resp << "{\"ok\":true,\"name\":\"" << JsonEscape(safeName.String())
+    resp << "{\"ok\":true,\"name\":\"" << JsonEscape(safeName.c_str())
          << "\",\"bytes\":" << (uint64) bodyLen << "}";
     _SendHttpResponse(client, 200, "OK", "application/json", resp.String(), (size_t) resp.Length());
     return true;
 }
 
 bool
-NetworkServer::_HandleFileList(ClientState *client) {
-    BPath deskPath;
-    if (find_directory(B_DESKTOP_DIRECTORY, &deskPath) != B_OK) {
-        deskPath.SetTo("/boot/home/Desktop");
+NetworkServer::_HandleFileList(ClientState *client, const BString &query) {
+    BString rawDir = ExtractQueryParam(query, "dir");
+    std::string normRel, fullDir;
+    if (!FileBrowserUtils::ResolveDir(GetHomeRootDir(), rawDir.String(), normRel, fullDir)) {
+        const char *msg = "{\"ok\":false,\"error\":\"Invalid directory\"}";
+        _SendHttpResponse(client, 400, "Bad Request", "application/json", msg, strlen(msg));
+        return true;
     }
 
-    BString json("[");
-    BDirectory dir(deskPath.Path());
+    struct DirItem {
+        std::string name;
+        bool isDir;
+        int64 size;
+    };
+    std::vector<DirItem> items;
+
+    BDirectory dir(fullDir.c_str());
     if (dir.InitCheck() == B_OK) {
         BEntry entry;
-        bool first = true;
-        int count = 0;
-        while (dir.GetNextEntry(&entry) == B_OK && count < 200) {
-            if (!entry.IsFile()) continue;
+        while (dir.GetNextEntry(&entry, false) == B_OK && items.size() < 400) {
+            if (entry.IsSymLink()) continue;
+            bool isDir = entry.IsDirectory();
+            bool isFile = entry.IsFile();
+            if (!isDir && !isFile) continue;
+
             char name[B_FILE_NAME_LENGTH];
             if (entry.GetName(name) != B_OK || name[0] == '.') continue;
             off_t sz = 0;
-            entry.GetSize(&sz);
-            if (!first) json << ",";
-            json << "{\"name\":\"" << JsonEscape(name) << "\",\"size\":" << (int64) sz << "}";
-            first = false;
-            count++;
+            if (isFile) entry.GetSize(&sz);
+            items.push_back({name, isDir, (int64)sz});
         }
     }
-    json << "]";
+
+    std::sort(items.begin(), items.end(), [](const DirItem &a, const DirItem &b) {
+        if (a.isDir != b.isDir) return a.isDir > b.isDir;
+        return a.name < b.name;
+    });
+
+    std::string parentRel = FileBrowserUtils::ParentRelDir(normRel);
+    BString json;
+    json << "{\"dir\":\"" << JsonEscape(normRel.c_str())
+         << "\",\"parent\":\"" << JsonEscape(parentRel.c_str())
+         << "\",\"entries\":[";
+    for (size_t i = 0; i < items.size(); i++) {
+        if (i > 0) json << ",";
+        json << "{\"name\":\"" << JsonEscape(items[i].name.c_str())
+             << "\",\"isDir\":" << (items[i].isDir ? "true" : "false")
+             << ",\"size\":" << items[i].size << "}";
+    }
+    json << "]}";
     _SendHttpResponse(client, 200, "OK", "application/json", json.String(), (size_t) json.Length());
     return true;
 }
 
 bool
 NetworkServer::_HandleFileDownload(ClientState *client, const BString &query) {
-    BString safeName = SanitizeFilename(ExtractQueryParam(query, "name"));
-    if (safeName.Length() == 0) {
-        const char *msg = "400 Bad Request";
-        _SendHttpResponse(client, 400, "Bad Request", "text/plain", msg, strlen(msg));
-        return true;
-    }
-
-    BPath filePath;
-    if (find_directory(B_DESKTOP_DIRECTORY, &filePath) != B_OK) {
-        filePath.SetTo("/boot/home/Desktop");
-    }
-    filePath.Append(safeName.String());
-
-    BEntry dlEntry(filePath.Path(), false);
-    if (!dlEntry.Exists() || dlEntry.IsSymLink() || !dlEntry.IsFile()) {
+    BString rawDir = ExtractQueryParam(query, "dir");
+    if (rawDir.Length() == 0) rawDir = "Desktop";
+    BString rawName = ExtractQueryParam(query, "name");
+    std::string safeName = FileBrowserUtils::SanitizeName(rawName.String());
+    std::string fullPath;
+    if (safeName.empty()
+        || !FileBrowserUtils::ResolveFileInDir(GetHomeRootDir(), rawDir.String(),
+                                               safeName, true, fullPath)) {
         const char *msg = "404 Not Found";
         _SendHttpResponse(client, 404, "Not Found", "text/plain", msg, strlen(msg));
         return true;
     }
 
-    BFile file(filePath.Path(), B_READ_ONLY);
+    BFile file(fullPath.c_str(), B_READ_ONLY);
     if (file.InitCheck() != B_OK) {
         const char *msg = "404 Not Found";
         _SendHttpResponse(client, 404, "Not Found", "text/plain", msg, strlen(msg));
@@ -876,7 +901,7 @@ NetworkServer::_HandleFileDownload(ClientState *client, const BString &query) {
     off_t size = 0;
     file.GetSize(&size);
 
-    BString headerName = safeName;
+    BString headerName(safeName.c_str());
     headerName.RemoveAll("\"");
     headerName.RemoveAll(";");
 
@@ -1037,7 +1062,7 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *headerData, size_t he
             _SendHttpResponse(client, 401, "Unauthorized", "application/json", resp, strlen(resp));
             return true;
         }
-        return _HandleFileList(client);
+        return _HandleFileList(client, query);
     }
 
     if (path == "/api/download" && method == "GET") {

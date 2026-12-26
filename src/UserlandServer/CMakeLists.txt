@@ -104,6 +104,7 @@ add_executable(screen_server
         handlers/ResolutionPacketHandler.cpp
         handlers/CodecPacketHandler.cpp
         handlers/FpsPacketHandler.cpp
+        handlers/QualityPacketHandler.cpp
         handlers/ClipboardPacketHandler.cpp
         handlers/PacketHandlerFactory.cpp
         messages.pb.cc

@@ -26,6 +26,7 @@
 
 #include "VirtualMouse.h"
 #include "ScreenCapture.h"
+#include "QualityProfile.h"
 
 
 enum {
@@ -36,7 +37,8 @@ enum {
     MSG_CHANGE_CODEC = 'CHCD',
     MSG_CLIPBOARD_EVENT = 'CLPB',
     MSG_CHANGE_FPS = 'CFPS',
-    MSG_WAKE_CAPTURE = 'WKCP'
+    MSG_WAKE_CAPTURE = 'WKCP',
+    MSG_UPDATE_QUALITY = 'UPQL'
 };
 
 class NetworkServer {
@@ -84,8 +86,11 @@ public:
 
     // Accessors for Handlers
     port_id GetInputPort() const { return fInputPort; }
-    int32 GetBitrate() const { return fCurrentBitrate; }
-    void SetBitrate(int32 bitrate) { fCurrentBitrate = bitrate; }
+    int32 GetBitrate() const { return fQuality.EffectiveBitrateKbps(); }
+    void SetBitrate(int32 bitrate) { fQuality.currentBitrateKbps = bitrate; }
+    void SetQualityPreset(const char *preset) { fQuality.SetPreset(preset); }
+    void SetManualBitrate(int32 kbps) { fQuality.SetManualBitrate(kbps); }
+    int32 AdaptBitrateForRtt(int32 rttMs) { return fQuality.AdaptForRtt(rttMs); }
 
     void SendMessageToTarget(BMessage *msg);
 
@@ -124,7 +129,7 @@ private:
     BMessenger fTarget;
     int32 fWebSocketClientCount;
     BLocker fLock;
-    int32 fCurrentBitrate;
+    QualityState fQuality;
 
     void _HandleNewConnection();
 
@@ -139,7 +144,7 @@ private:
                            const char *extraHeaders = nullptr);
     bool _HandleFileUpload(ClientState *client, const BString &query,
                            const uint8 *bodyData, size_t bodyLen);
-    bool _HandleFileList(ClientState *client);
+    bool _HandleFileList(ClientState *client, const BString &query);
     bool _HandleFileDownload(ClientState *client, const BString &query);
 
     BString fPasswordHash;

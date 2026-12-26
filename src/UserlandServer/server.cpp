@@ -156,6 +156,18 @@ public:
                 }
                 break;
             }
+            case MSG_UPDATE_QUALITY: {
+                int32 bitrate = 0;
+                if (msg->FindInt32("bitrate", &bitrate) == B_OK && bitrate > 0) {
+                    if (fVideoEncoder) fVideoEncoder->SetBitrate(bitrate);
+                }
+                bool reqKf = false;
+                if (msg->FindBool("request_keyframe", &reqKf) == B_OK && reqKf && fCapturing) {
+                    atomic_set(&fForceNextKeyframe, 1);
+                    release_sem(fCaptureSem);
+                }
+                break;
+            }
             case MSG_CHANGE_RESOLUTION: {
                 int32 width, height;
                 if (msg->FindInt32("width", &width) == B_OK &&
