@@ -1674,6 +1674,9 @@
             } else if (payload.quality) {
                 cleanPayload.type = 8;
                 cleanPayload.quality = payload.quality;
+            } else if (payload.audio) {
+                cleanPayload.type = 9;
+                cleanPayload.audio = payload.audio;
             }
 
             const message = InputEvent.create(cleanPayload);

@@ -27,9 +27,11 @@ assert.strictEqual(isAudioPacket(videoPkt), false);
 // Too short
 assert.strictEqual(isAudioPacket(new Uint8Array([0x02, 0xA0, 0xD1, 0x0F, 0xF0])), false);
 
-// UI controls & WebCodecs AudioDecoder present
+// UI controls, WebCodecs AudioDecoder, and sendEvent audio routing present
 assert(html.includes('id="opt-audio-enable"'), 'Expected audio enable toggle in sidebar');
 assert(html.includes('id="opt-audio-volume"'), 'Expected audio volume slider in sidebar');
 assert(scripts.includes('AudioDecoder'), 'Expected WebCodecs AudioDecoder support');
+assert(scripts.includes('payload.audio') && scripts.includes('cleanPayload.type = 9'),
+    'Expected sendEvent() to route payload.audio as InputEvent type 9');
 
 console.log('[PASS] test_client_audio.js');

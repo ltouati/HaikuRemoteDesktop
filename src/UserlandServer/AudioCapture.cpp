@@ -34,6 +34,9 @@ AudioCaptureNode::AddOn(int32 *internalId) const {
 
 void
 AudioCaptureNode::NodeRegistered() {
+    SetPriority(B_REAL_TIME_PRIORITY);
+    Run();
+
     fInput.node = Node();
     fInput.source = media_source::null;
     fInput.destination.port = ControlPort();
@@ -41,7 +44,6 @@ AudioCaptureNode::NodeRegistered() {
     fInput.format.type = B_MEDIA_RAW_AUDIO;
     fInput.format.u.raw_audio = media_raw_audio_format::wildcard;
     strlcpy(fInput.name, "Desktop Sharing Audio In", sizeof(fInput.name));
-    Run();
 }
 
 void
@@ -65,13 +67,10 @@ AudioCaptureNode::AcceptFormat(const media_destination &dest, media_format *form
     if (format->u.raw_audio.format == media_raw_audio_format::wildcard.format)
         format->u.raw_audio.format = media_raw_audio_format::B_AUDIO_FLOAT;
     if (format->u.raw_audio.format != media_raw_audio_format::B_AUDIO_FLOAT
-        && format->u.raw_audio.format != media_raw_audio_format::B_AUDIO_SHORT) {
-        format->u.raw_audio.format = media_raw_audio_format::B_AUDIO_FLOAT;
+        && format->u.raw_audio.format != media_raw_audio_format::B_AUDIO_SHORT
+        && format->u.raw_audio.format != media_raw_audio_format::B_AUDIO_INT) {
+        return B_MEDIA_BAD_FORMAT;
     }
-    if (format->u.raw_audio.channel_count == media_raw_audio_format::wildcard.channel_count)
-        format->u.raw_audio.channel_count = 2;
-    if (format->u.raw_audio.frame_rate == media_raw_audio_format::wildcard.frame_rate)
-        format->u.raw_audio.frame_rate = 48000.0f;
     return B_OK;
 }
 
@@ -192,23 +191,51 @@ AudioCaptureNode::StartCapture() {
         fRegistered = true;
     }
 
-    // Prefer system audio input / mixer monitor output
+    // Prefer system Audio Mixer (captures system playback audio!) and fall back
+    // to system Audio Input if the mixer has no free outputs.
     media_node producer = media_node::null;
-    if (roster->GetAudioInput(&producer) != B_OK) {
-        if (roster->GetAudioMixer(&producer) != B_OK) {
-            fprintf(stderr, "AudioCapture: no audio input or mixer node found\n");
-            return B_ERROR;
+    media_output outputs[8];
+    int32 outputCount = 0;
+
+    if (roster->GetAudioMixer(&producer) == B_OK) {
+        err = roster->GetFreeOutputsFor(producer, outputs, 8, &outputCount, B_MEDIA_RAW_AUDIO);
+        if (err != B_OK || outputCount <= 0) {
+            roster->ReleaseNode(producer);
+            producer = media_node::null;
+            outputCount = 0;
         }
     }
 
-    media_output outputs[8];
-    int32 outputCount = 0;
-    err = roster->GetFreeOutputsFor(producer, outputs, 8, &outputCount, B_MEDIA_RAW_AUDIO);
-    if (err != B_OK || outputCount <= 0) {
-        roster->ReleaseNode(producer);
-        fprintf(stderr, "AudioCapture: no free raw audio output on producer (%s, count=%ld)\n",
-                strerror(err), (long)outputCount);
+    if (producer == media_node::null) {
+        if (roster->GetAudioInput(&producer) == B_OK) {
+            err = roster->GetFreeOutputsFor(producer, outputs, 8, &outputCount, B_MEDIA_RAW_AUDIO);
+            if (err != B_OK || outputCount <= 0) {
+                roster->ReleaseNode(producer);
+                producer = media_node::null;
+                outputCount = 0;
+            }
+        }
+    }
+
+    if (producer == media_node::null || outputCount <= 0) {
+        fprintf(stderr, "AudioCapture: no free raw audio output on mixer or input\n");
         return B_ERROR;
+    }
+
+    media_node timeSource;
+    if (roster->GetTimeSource(&timeSource) == B_OK) {
+        roster->SetTimeSourceFor(Node().node, timeSource.node);
+        roster->ReleaseNode(timeSource);
+    }
+
+    media_input freeInputs[4];
+    int32 inputCount = 0;
+    err = roster->GetFreeInputsFor(Node(), freeInputs, 4, &inputCount, B_MEDIA_RAW_AUDIO);
+    if (err != B_OK || inputCount <= 0) {
+        roster->ReleaseNode(producer);
+        fprintf(stderr, "AudioCapture: GetFreeInputsFor failed (%s, count=%ld)\n",
+                strerror(err), (long)inputCount);
+        return err != B_OK ? err : B_ERROR;
     }
 
     media_format fmt;
@@ -218,7 +245,7 @@ AudioCaptureNode::StartCapture() {
 
     media_input connectedInput;
     media_output connectedOutput;
-    err = roster->Connect(outputs[0].source, fInput.destination, &fmt,
+    err = roster->Connect(outputs[0].source, freeInputs[0].destination, &fmt,
                           &connectedOutput, &connectedInput);
     if (err != B_OK) {
         roster->ReleaseNode(producer);
@@ -228,12 +255,6 @@ AudioCaptureNode::StartCapture() {
 
     fProducerNode = producer;
     fProducerOutput = connectedOutput;
-
-    media_node timeSource;
-    if (roster->GetTimeSource(&timeSource) == B_OK) {
-        roster->SetTimeSourceFor(Node().node, timeSource.node);
-        roster->ReleaseNode(timeSource);
-    }
 
     roster->StartNode(Node(), 0);
     return B_OK;
@@ -288,6 +309,10 @@ AudioCaptureNode::BufferReceived(BBuffer *buffer) {
         } else if (fmt.format == media_raw_audio_format::B_AUDIO_SHORT) {
             const size_t frames = sizeUsed / (sizeof(int16_t) * (size_t)channels);
             fAccumulator.PushInt16(static_cast<const int16_t *>(data), frames, channels, rate,
+                [this](const float *pcm, size_t f) { _EncodeAndBroadcast(pcm, f); });
+        } else if (fmt.format == media_raw_audio_format::B_AUDIO_INT) {
+            const size_t frames = sizeUsed / (sizeof(int32_t) * (size_t)channels);
+            fAccumulator.PushInt32(static_cast<const int32_t *>(data), frames, channels, rate,
                 [this](const float *pcm, size_t f) { _EncodeAndBroadcast(pcm, f); });
         }
         fAudioLock.Unlock();

@@ -96,6 +96,20 @@ public:
         PushFloat32(tmp.data(), frameCount, channels, sampleRate, onFrame);
     }
 
+    template <typename EmitFn>
+    void PushInt32(const int32_t *samples, size_t frameCount, int channels,
+                   int sampleRate, EmitFn &&onFrame) {
+        if (!samples || frameCount == 0 || channels <= 0 || sampleRate <= 0)
+            return;
+
+        constexpr float kScale = 1.0f / 2147483648.0f;
+        std::vector<float> tmp(frameCount * static_cast<size_t>(channels));
+        for (size_t i = 0; i < tmp.size(); i++) {
+            tmp[i] = static_cast<float>(samples[i]) * kScale;
+        }
+        PushFloat32(tmp.data(), frameCount, channels, sampleRate, onFrame);
+    }
+
 private:
     template <typename EmitFn>
     void _PushStereoSample(float l, float r, EmitFn &&onFrame) {
