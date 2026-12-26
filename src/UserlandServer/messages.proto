@@ -74,6 +74,8 @@ message CodecChangeEvent {
 
 message ClipboardEvent {
     string text = 1;
+    bytes image_png = 2;
+    string mime_type = 3;
 }
 
 message InitMessage {

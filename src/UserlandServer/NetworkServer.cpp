@@ -25,8 +25,14 @@
 #include <Roster.h>
 #include <Entry.h>
 #include <Clipboard.h>
+#include <Bitmap.h>
+#include <BitmapStream.h>
+#include <DataIO.h>
+#include <TranslatorRoster.h>
+#include <TranslatorFormats.h>
 #include <openssl/rand.h>
 #include <openssl/crypto.h>
+#include "ClipboardImageUtils.h"
 #define BUFFER_SIZE 16384
 
 NetworkServer::NetworkServer(port_id inputPort)
@@ -46,6 +52,7 @@ NetworkServer::NetworkServer(port_id inputPort)
     fCaptureWakeSem = -1;
     fCaptureIdleSleepingFlag = nullptr;
     fInputActiveFlag = nullptr;
+    fLastClipboardImageHash = 0;
     SSL_library_init();
     OpenSSL_add_all_algorithms();
     SSL_load_error_strings();
@@ -1248,6 +1255,12 @@ NetworkServer::_ParseWebSocketFrame(ClientState *client) {
         headerSize += 4;
     }
 
+    // Safety cap against oversized WebSocket frames (10 MiB)
+    if (payloadLen > 10ULL * 1024ULL * 1024ULL) {
+        client->closing = true;
+        return 0;
+    }
+
     // Check if full payload is available
     if (bufferLen < headerSize + payloadLen) return 0;
 
@@ -1362,41 +1375,92 @@ NetworkServer::_CheckClipboard() {
     if (system_time() - lastCheck < 1000000) return; // 1s interval
     lastCheck = system_time();
 
+    auto broadcastClipboardEvent = [this](const haiku::remote::InputEvent &event) {
+        std::string serialized;
+        event.SerializeToString(&serialized);
+
+        uint8 headerBuf[16];
+        size_t headerLen = NetworkUtils::MakeWebSocketHeader(serialized.size(), headerBuf, 0x02);
+
+        size_t totalLen = headerLen + serialized.size();
+        auto frameData = std::make_shared<std::vector<uint8>>(totalLen);
+        memcpy(frameData->data(), headerBuf, headerLen);
+        memcpy(frameData->data() + headerLen, serialized.data(), serialized.size());
+
+        bool enqueued = false;
+        for (int32 i = 0; i < fClients.CountItems(); i++) {
+            ClientState *client = (ClientState *) fClients.ItemAt(i);
+            if (client->isWebSocket && client->sslAccepted && !client->closing) {
+                _EnqueueClientLocked(client, frameData, true);
+                enqueued = true;
+            }
+        }
+        if (enqueued) _WakeSelect();
+    };
+
     if (be_clipboard->Lock()) {
         BMessage *clip = be_clipboard->Data();
-        const char *text = nullptr;
-        ssize_t textLen = 0;
-        if (clip->FindData("text/plain", B_MIME_TYPE, (const void **) &text, &textLen) == B_OK) {
-            BString current(text, textLen);
-            if (current != fLastClipboardData) {
-                fLastClipboardData = current;
+        if (clip) {
+            // 1. Check PNG image clipboard ("image/png" or archived BBitmap -> PNG)
+            const void *pngData = nullptr;
+            ssize_t pngLen = 0;
+            std::vector<uint8_t> translatedPng;
 
-                // Create Proto Message
-                haiku::remote::InputEvent event;
-                event.set_type(haiku::remote::InputEvent::CLIPBOARD);
-                event.mutable_clipboard()->set_text(current.String());
-
-                std::string serialized;
-                event.SerializeToString(&serialized);
-
-                // Create WebSocket Header (Binary 0x02)
-                uint8 headerBuf[16];
-                size_t headerLen = NetworkUtils::MakeWebSocketHeader(serialized.size(), headerBuf, 0x02);
-
-                size_t totalLen = headerLen + serialized.size();
-                auto frameData = std::make_shared<std::vector<uint8>>(totalLen);
-                memcpy(frameData->data(), headerBuf, headerLen);
-                memcpy(frameData->data() + headerLen, serialized.data(), serialized.size());
-
-                bool enqueued = false;
-                for (int32 i = 0; i < fClients.CountItems(); i++) {
-                    ClientState *client = (ClientState *) fClients.ItemAt(i);
-                    if (client->isWebSocket && client->sslAccepted && !client->closing) {
-                        _EnqueueClientLocked(client, frameData, true);
-                        enqueued = true;
+            if (clip->FindData("image/png", B_MIME_TYPE, &pngData, &pngLen) == B_OK
+                && pngData && pngLen > 0) {
+                // Direct PNG bytes already on Haiku clipboard
+            } else {
+                BMessage bmpArchive;
+                if (clip->FindMessage("image/x-be-bitmap", &bmpArchive) == B_OK) {
+                    BArchivable *arch = instantiate_object(&bmpArchive);
+                    BBitmap *bmp = dynamic_cast<BBitmap *>(arch);
+                    if (bmp && bmp->InitCheck() == B_OK) {
+                        BBitmapStream stream(bmp); // takes ownership of bmp
+                        BMallocIO outIo;
+                        BTranslatorRoster *roster = BTranslatorRoster::Default();
+                        if (roster && roster->Translate(&stream, nullptr, nullptr,
+                                                        &outIo, B_PNG_FORMAT) == B_OK
+                            && outIo.BufferLength() > 0
+                            && outIo.BufferLength() <= ClipboardImageUtils::kMaxClipboardImageBytes) {
+                            const auto *buf = static_cast<const uint8_t *>(outIo.Buffer());
+                            translatedPng.assign(buf, buf + outIo.BufferLength());
+                            pngData = translatedPng.data();
+                            pngLen = (ssize_t)translatedPng.size();
+                        }
+                    } else {
+                        delete arch;
                     }
                 }
-                if (enqueued) _WakeSelect();
+            }
+
+            if (pngData && pngLen > 0
+                && ClipboardImageUtils::IsValidPng(static_cast<const uint8_t *>(pngData), (size_t)pngLen)) {
+                uint64 hash = ClipboardImageUtils::ComputeHash(
+                    static_cast<const uint8_t *>(pngData), (size_t)pngLen);
+                if (hash != fLastClipboardImageHash) {
+                    fLastClipboardImageHash = hash;
+                    haiku::remote::InputEvent event;
+                    event.set_type(haiku::remote::InputEvent::CLIPBOARD);
+                    event.mutable_clipboard()->set_image_png(pngData, (size_t)pngLen);
+                    event.mutable_clipboard()->set_mime_type("image/png");
+                    broadcastClipboardEvent(event);
+                }
+            }
+
+            // 2. Check plain text clipboard
+            const char *text = nullptr;
+            ssize_t textLen = 0;
+            if (clip->FindData("text/plain", B_MIME_TYPE, (const void **) &text, &textLen) == B_OK
+                && text && textLen > 0) {
+                BString current(text, textLen);
+                if (current != fLastClipboardData) {
+                    fLastClipboardData = current;
+                    haiku::remote::InputEvent event;
+                    event.set_type(haiku::remote::InputEvent::CLIPBOARD);
+                    event.mutable_clipboard()->set_text(current.String());
+                    event.mutable_clipboard()->set_mime_type("text/plain");
+                    broadcastClipboardEvent(event);
+                }
             }
         }
         be_clipboard->Unlock();

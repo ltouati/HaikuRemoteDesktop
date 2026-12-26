@@ -96,6 +96,8 @@ public:
     void SetQualityPreset(const char *preset) { fQuality.SetPreset(preset); }
     void SetManualBitrate(int32 kbps) { fQuality.SetManualBitrate(kbps); }
     int32 AdaptBitrateForRtt(int32 rttMs) { return fQuality.AdaptForRtt(rttMs); }
+    void SetLastClipboardImageHash(uint64 hash) { fLastClipboardImageHash = hash; }
+    void SetLastClipboardText(const char *text) { fLastClipboardData = text ? text : ""; }
 
     void SendMessageToTarget(BMessage *msg);
 
@@ -166,6 +168,7 @@ private:
     BString _MakeWebSocketResponse(const char *key);
 
     BString fLastClipboardData;
+    uint64 fLastClipboardImageHash;
 
     void _CheckClipboard();
 

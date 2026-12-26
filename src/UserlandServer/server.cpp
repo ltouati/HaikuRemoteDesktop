@@ -13,6 +13,9 @@
 #include "NetworkUtils.h"
 #include <Screen.h>
 #include <Clipboard.h>
+#include <Bitmap.h>
+#include <DataIO.h>
+#include <TranslationUtils.h>
 #include <Deskbar.h>
 #include <Roster.h>
 #include <ifaddrs.h>
@@ -210,6 +213,13 @@ public:
                 break;
             }
             case MSG_CLIPBOARD_EVENT: {
+                const void *imgData = nullptr;
+                ssize_t imgLen = 0;
+                if (msg->FindData("image_png", B_MIME_TYPE, &imgData, &imgLen) == B_OK
+                    && imgData && imgLen > 0) {
+                    _HandleClipboardImage(imgData, (size_t)imgLen);
+                    break;
+                }
                 const char *text;
                 if (msg->FindString("text", &text) == B_OK) {
                     _HandleClipboard(text);
@@ -774,6 +784,35 @@ private:
     }
 
     void _Cleanup() {
+    }
+
+    void _HandleClipboardImage(const void *pngData, size_t pngLen) {
+        if (!pngData || pngLen == 0) return;
+
+        BClipboard clipboard("system");
+        if (clipboard.Lock()) {
+            clipboard.Clear();
+            BMessage *clipMsg = clipboard.Data();
+            if (clipMsg) {
+                clipMsg->AddData("image/png", B_MIME_TYPE, pngData, pngLen);
+
+                // Also decode into archived BBitmap for Haiku apps that read image/x-be-bitmap
+                BMemoryIO memIo(pngData, pngLen);
+                BBitmap *bmp = BTranslationUtils::GetBitmap(&memIo);
+                if (bmp && bmp->InitCheck() == B_OK) {
+                    BMessage bmpArchive;
+                    if (bmp->Archive(&bmpArchive) == B_OK) {
+                        clipMsg->AddMessage("image/x-be-bitmap", &bmpArchive);
+                    }
+                }
+                delete bmp;
+
+                status_t res = clipboard.Commit();
+                printf("[Server] Clipboard PNG updated (%zu bytes, commit=%s)\n",
+                       pngLen, strerror(res));
+            }
+            clipboard.Unlock();
+        }
     }
 
     void _HandleClipboard(const char *text) {

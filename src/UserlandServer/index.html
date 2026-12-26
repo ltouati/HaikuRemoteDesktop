@@ -321,6 +321,10 @@
                     <button onclick="sendCombo('PrintScreen', 0x10, 0); this.blur()"
                         class="px-2 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded text-xs text-zinc-200">PrtSc</button>
                 </div>
+                <button onclick="syncBrowserClipboardToHaiku(); this.blur()"
+                    class="w-full py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded-lg text-xs text-zinc-200 transition-colors">
+                    Send Clipboard (Text / PNG) to Haiku
+                </button>
             </div>
 
             <!-- File Transfer (/boot/home Browser) -->
@@ -1157,6 +1161,100 @@
             return "avc1.42E02A"; // Constrained Baseline Level 4.2 fallback
         }
 
+        // --- Bidirectional PNG & Text Clipboard Sync ---
+        const MAX_CLIPBOARD_IMAGE_BYTES = 8 * 1024 * 1024;
+        let lastClipboardImageHash = 0;
+
+        function isPngBytes(bytes) {
+            if (!bytes || bytes.length < 8) return false;
+            return bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47 &&
+                bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A;
+        }
+
+        function hashBytesFNV1a(bytes) {
+            if (!bytes || bytes.length === 0) return 0;
+            let h = 2166136261;
+            for (let i = 0; i < bytes.length; i++) {
+                h ^= bytes[i];
+                h = Math.imul(h, 16777619) >>> 0;
+            }
+            return h === 0 ? 1 : h;
+        }
+
+        function sendClipboardImage(pngBytes) {
+            if (!ws || ws.readyState !== WebSocket.OPEN) return;
+            if (!isPngBytes(pngBytes) || pngBytes.length > MAX_CLIPBOARD_IMAGE_BYTES) {
+                showToast('Clipboard image must be a PNG under 8 MiB');
+                return;
+            }
+            const h = hashBytesFNV1a(pngBytes);
+            if (h === lastClipboardImageHash) return;
+            lastClipboardImageHash = h;
+            sendEvent({ clipboard: { imagePng: pngBytes, mimeType: 'image/png' } });
+            showToast(`Sent PNG image (${Math.round(pngBytes.length / 1024)} KB) to Haiku clipboard`);
+        }
+
+        async function blobToPngBytes(blob) {
+            if (blob.type === 'image/png') {
+                return new Uint8Array(await blob.arrayBuffer());
+            }
+            const bitmap = await createImageBitmap(blob);
+            const c = document.createElement('canvas');
+            c.width = bitmap.width;
+            c.height = bitmap.height;
+            c.getContext('2d').drawImage(bitmap, 0, 0);
+            bitmap.close();
+            const pngBlob = await new Promise((resolve) => c.toBlob(resolve, 'image/png'));
+            return pngBlob ? new Uint8Array(await pngBlob.arrayBuffer()) : null;
+        }
+
+        async function syncBrowserClipboardToHaiku() {
+            try {
+                if (navigator.clipboard && navigator.clipboard.read) {
+                    const items = await navigator.clipboard.read();
+                    for (const item of items) {
+                        const imgType = item.types.find((t) => t.startsWith('image/'));
+                        if (imgType) {
+                            const blob = await item.getType(imgType);
+                            const pngBytes = await blobToPngBytes(blob);
+                            if (pngBytes) {
+                                sendClipboardImage(pngBytes);
+                                return;
+                            }
+                        }
+                    }
+                }
+                if (navigator.clipboard && navigator.clipboard.readText) {
+                    const text = await navigator.clipboard.readText();
+                    if (text) {
+                        lastClipboardText = text;
+                        sendEvent({ clipboard: { text, mimeType: 'text/plain' } });
+                        showToast('Sent text to Haiku clipboard');
+                    }
+                }
+            } catch (err) {
+                showToast('Clipboard permission denied — press Cmd/Ctrl+V to paste image');
+            }
+        }
+
+        window.addEventListener('paste', async (e) => {
+            if (!e.clipboardData || !e.clipboardData.items) return;
+            for (const item of e.clipboardData.items) {
+                if (item.type && item.type.startsWith('image/')) {
+                    const blob = item.getAsFile();
+                    if (blob) {
+                        try {
+                            const pngBytes = await blobToPngBytes(blob);
+                            if (pngBytes) sendClipboardImage(pngBytes);
+                        } catch (err) {
+                            console.error('Paste PNG error:', err);
+                        }
+                    }
+                    break;
+                }
+            }
+        });
+
         // --- Opus Audio Streaming (WebCodecs AudioDecoder + Web Audio API) ---
         function isAudioPacket(raw) {
             if (!raw || raw.length <= 5) return false;
@@ -1658,6 +1756,19 @@
                     }
                     // CLIPBOARD (6)
                     else if (msg.type === 6 && msg.clipboard) {
+                        const imgBytes = msg.clipboard.imagePng;
+                        if (imgBytes && imgBytes.length > 0 && isPngBytes(imgBytes)) {
+                            const h = hashBytesFNV1a(imgBytes);
+                            if (h !== lastClipboardImageHash) {
+                                lastClipboardImageHash = h;
+                                if (document.hasFocus() && navigator.clipboard && navigator.clipboard.write && typeof ClipboardItem !== 'undefined') {
+                                    const blob = new Blob([imgBytes], { type: 'image/png' });
+                                    navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
+                                        .then(() => showToast('Image copied from Haiku clipboard'))
+                                        .catch(err => console.log('Write Clip Image Error', err));
+                                }
+                            }
+                        }
                         const text = msg.clipboard.text;
                         if (text && text !== lastClipboardText) {
                             lastClipboardText = text;

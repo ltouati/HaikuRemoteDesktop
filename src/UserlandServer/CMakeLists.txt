@@ -125,6 +125,7 @@ include_directories(handlers)
 target_link_libraries(screen_server
         be
         media
+        translation
         network
         game
         ${VPX_LIBRARY}
