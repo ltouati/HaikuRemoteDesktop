@@ -1,296 +1,484 @@
 /*
  * SettingsWindow.cpp
- * Configuration UI
+ * Native Haiku Desktop Sharing Preferences UI
  */
 #include "SettingsWindow.h"
-#include <GroupLayout.h>
-#include <GroupView.h>
-#include "SettingsWindow.h"
 #include "Settings.h"
-#include <Application.h>
-#include <LayoutBuilder.h>
-#include <StringView.h>
-#include <ScrollView.h>
+
 #include <Alert.h>
-#include <Path.h>
-#include <Entry.h>
-#include <Directory.h>
-#include <FindDirectory.h>
-#include <CheckBox.h>
+#include <Application.h>
+#include <Box.h>
 #include <Clipboard.h>
-#include <Roster.h>
+#include <ControlLook.h>
+#include <Directory.h>
+#include <Entry.h>
+#include <FindDirectory.h>
+#include <Font.h>
+#include <LayoutBuilder.h>
 #include <Messenger.h>
-#include <stdio.h>
+#include <Path.h>
+#include <Roster.h>
+#include <ScrollView.h>
+#include <SeparatorView.h>
+#include <TabView.h>
+
+#include <algorithm>
+#include <arpa/inet.h>
 #include <cstdlib>
 #include <cstring>
 #include <ifaddrs.h>
-#include <netinet/in.h>
-#include <arpa/inet.h>
 #include <net/if.h>
+#include <netinet/in.h>
+#include <stdio.h>
 
 static const char* kServerSignature = "application/x-vnd.Haiku-ScreenCaster";
 static const char* kServerBinaryPath = "/boot/system/apps/HaikuRemoteDesktop/HaikuRemoteDesktop";
 
 
-
 SettingsWindow::SettingsWindow(Settings* settings)
-    : BWindow(BRect(100, 100, 600, 560), "Desktop Sharing", B_TITLED_WINDOW, B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS),
-      fSettings(settings),
-      fStatusView(NULL),
-      fToggleServiceButton(NULL),
-      fUrlControl(NULL),
-      fCopyUrlButton(NULL),
-      fStatusRunner(NULL) {
+	: BWindow(BRect(100, 100, 580, 440), "Desktop Sharing", B_TITLED_WINDOW,
+		B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS),
+	  fSettings(settings),
+	  fStatusValueView(NULL),
+	  fToggleServiceButton(NULL),
+	  fUrlControl(NULL),
+	  fCopyUrlButton(NULL),
+	  fPortInput(NULL),
+	  fStartOnBoot(NULL),
+	  fRequireAuth(NULL),
+	  fPasswordInput(NULL),
+	  fPasswordHintView(NULL),
+	  fCertView(NULL),
+	  fKeyView(NULL),
+	  fApplyButton(NULL),
+	  fGenerateButton(NULL),
+	  fFeedbackView(NULL),
+	  fStatusRunner(NULL),
+	  fFeedbackRunner(NULL)
+{
+	// --- Service Box ---
+	BBox* serviceBox = new BBox("ServiceBox");
+	serviceBox->SetLabel("Service");
 
-    // Service Status & Start/Stop Control
-    fStatusView = new BStringView("StatusView", "Status: Checking...");
-    fToggleServiceButton = new BButton("Start Service", new BMessage(MSG_TOGGLE_SERVICE));
+	BStringView* statusLabel = new BStringView("StatusLabel", "Status:");
+	statusLabel->SetAlignment(B_ALIGN_RIGHT);
 
-    // Connection URL + Copy Button
-    fUrlControl = new BTextControl("Connect URL:", _DetectConnectionUrl().String(), NULL);
-    fUrlControl->TextView()->MakeEditable(false);
-    fCopyUrlButton = new BButton("Copy URL", new BMessage(MSG_COPY_URL));
+	fStatusValueView = new BStringView("StatusValue", "Checking...");
+	fStatusValueView->SetFont(be_bold_font);
 
-    // Port Input
-    BString portStr;
-    portStr << fSettings->Port();
-    fPortInput = new BTextControl("Port:", portStr.String(), NULL);
-    
-    // Start on Boot Checkbox
-    fStartOnBoot = new BCheckBox("StartOnBoot", "Start automatically on boot", NULL);
-    
-    // Check if symlink exists
-    BPath bootPath;
-    find_directory(B_USER_BOOT_DIRECTORY, &bootPath);
-    bootPath.Append("launch/HaikuRemoteDesktop");
-    BEntry bootEntry(bootPath.Path());
-    if (bootEntry.Exists()) {
-        fStartOnBoot->SetValue(B_CONTROL_ON);
-    }
+	fToggleServiceButton = new BButton("ToggleService", "Start Service",
+		new BMessage(MSG_TOGGLE_SERVICE));
+	fCopyUrlButton = new BButton("CopyUrl", "Copy URL", new BMessage(MSG_COPY_URL));
 
-    // Access Authentication
-    fRequireAuth = new BCheckBox("RequireAuth", "Require password / PIN to connect", NULL);
-    fRequireAuth->SetValue(fSettings->HasPassword() ? B_CONTROL_ON : B_CONTROL_OFF);
-    fPasswordInput = new BTextControl("Password / PIN:", "", NULL);
-    fPasswordInput->TextView()->HideTyping(true);
+	// Keep both buttons identical in width across Start/Stop label changes
+	float stopBtnWidth = fToggleServiceButton->PreferredSize().width;
+	fToggleServiceButton->SetLabel("Stop Service");
+	float btnWidth = std::max(stopBtnWidth, fToggleServiceButton->PreferredSize().width);
+	btnWidth = std::max(btnWidth, fCopyUrlButton->PreferredSize().width);
+	fToggleServiceButton->SetExplicitMinSize(BSize(btnWidth, B_SIZE_UNSET));
+	fToggleServiceButton->SetExplicitMaxSize(BSize(btnWidth, B_SIZE_UNSET));
+	fCopyUrlButton->SetExplicitMinSize(BSize(btnWidth, B_SIZE_UNSET));
+	fCopyUrlButton->SetExplicitMaxSize(BSize(btnWidth, B_SIZE_UNSET));
 
-    // Certificate View
-    fCertView = new BTextView("CertView");
-    fCertView->MakeEditable(true);
-    fCertView->SetText(fSettings->ReadContent(fSettings->SSLCertPath()).String());
-    
-    BScrollView* certScroll = new BScrollView("CertScroll", fCertView, 0, false, true);
-    certScroll->SetExplicitMinSize(BSize(B_SIZE_UNSET, 100));
+	// Shared label column width so Service and Access & Startup align vertically
+	float labelColWidth = std::max(
+		be_plain_font->StringWidth("Password / PIN:"),
+		be_plain_font->StringWidth("Connect URL:")) + 8.0f;
+	statusLabel->SetExplicitMinSize(BSize(labelColWidth, B_SIZE_UNSET));
+	statusLabel->SetExplicitMaxSize(BSize(labelColWidth, B_SIZE_UNSET));
 
-    // Key View
-    fKeyView = new BTextView("KeyView");
-    fKeyView->MakeEditable(true);
-    fKeyView->SetText(fSettings->ReadContent(fSettings->SSLKeyPath()).String());
-    
-    BScrollView* keyScroll = new BScrollView("KeyScroll", fKeyView, 0, false, true);
-    keyScroll->SetExplicitMinSize(BSize(B_SIZE_UNSET, 100));
+	fUrlControl = new BTextControl("UrlControl", "Connect URL:",
+		_DetectConnectionUrl().String(), NULL);
+	fUrlControl->TextView()->MakeEditable(false);
+	fUrlControl->SetAlignment(B_ALIGN_RIGHT, B_ALIGN_LEFT);
+	BLayoutItem* urlLabelItem = fUrlControl->CreateLabelLayoutItem();
+	urlLabelItem->SetExplicitMinSize(BSize(labelColWidth, B_SIZE_UNSET));
+	urlLabelItem->SetExplicitMaxSize(BSize(labelColWidth, B_SIZE_UNSET));
+	BLayoutItem* urlTextItem = fUrlControl->CreateTextViewLayoutItem();
+	urlTextItem->SetExplicitMinSize(BSize(220.0f, B_SIZE_UNSET));
+	urlTextItem->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
 
-    // Buttons
-    fGenerateButton = new BButton("Generate Keys", new BMessage(MSG_GENERATE_CERTS));
-    fApplyButton = new BButton("Apply", new BMessage(MSG_APPLY_SETTINGS));
+	BView* serviceContent = new BView("ServiceContent", 0);
+	serviceContent->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+	BLayoutBuilder::Grid<>(serviceContent, B_USE_DEFAULT_SPACING, B_USE_DEFAULT_SPACING)
+		.SetInsets(B_USE_DEFAULT_SPACING)
+		.Add(statusLabel, 0, 0)
+		.Add(fStatusValueView, 1, 0)
+		.Add(fToggleServiceButton, 2, 0)
+		.Add(urlLabelItem, 0, 1)
+		.Add(urlTextItem, 1, 1)
+		.Add(fCopyUrlButton, 2, 1)
+		.SetColumnWeight(0, 0.0f)
+		.SetColumnWeight(1, 1.0f)
+		.SetColumnWeight(2, 0.0f);
+	serviceBox->AddChild(serviceContent);
 
-    BLayoutBuilder::Group<>(this, B_VERTICAL, 10)
-        .SetInsets(B_USE_WINDOW_INSETS)
-        .AddGroup(B_HORIZONTAL)
-            .Add(fStatusView)
-            .AddGlue()
-            .Add(fToggleServiceButton)
-        .End()
-        .AddGroup(B_HORIZONTAL)
-            .Add(fUrlControl, 1.0f)
-            .Add(fCopyUrlButton)
-        .End()
-        .Add(fPortInput)
-        .Add(fStartOnBoot)
-        .Add(fRequireAuth)
-        .Add(fPasswordInput)
-        .Add(new BStringView("Label", "SSL Certificate:"))
-        .Add(certScroll)
-        .Add(new BStringView("Label", "SSL Private Key:"))
-        .Add(keyScroll)
-        .AddGroup(B_HORIZONTAL)
-            .Add(fGenerateButton)
-            .AddGlue()
-            .Add(fApplyButton)
-        .End();
+	// --- Options & Security Box ---
+	BBox* optionsBox = new BBox("OptionsBox");
+	optionsBox->SetLabel("Access & Startup");
 
-    _UpdateServiceStatus();
-    fStatusRunner = new BMessageRunner(BMessenger(this), new BMessage(MSG_REFRESH_STATUS), 2000000);
-        
-    CenterOnScreen();
+	BString portStr;
+	portStr << fSettings->Port();
+	fPortInput = new BTextControl("PortInput", "Port:", portStr.String(), NULL);
+	fPortInput->SetAlignment(B_ALIGN_RIGHT, B_ALIGN_LEFT);
+	fPortInput->TextView()->SetMaxBytes(5);
+	fPortInput->TextView()->SetExplicitMinSize(BSize(75.0f, B_SIZE_UNSET));
+	fPortInput->TextView()->SetExplicitMaxSize(BSize(90.0f, B_SIZE_UNSET));
+
+	BStringView* portHint = new BStringView("PortHint", "(default: 8443)");
+	BFont smallFont(be_plain_font);
+	smallFont.SetSize(smallFont.Size() * 0.9f);
+	portHint->SetFont(&smallFont);
+
+	fStartOnBoot = new BCheckBox("StartOnBoot",
+		"Start automatically when Haiku boots", NULL);
+	BPath bootPath;
+	if (find_directory(B_USER_BOOT_DIRECTORY, &bootPath) == B_OK) {
+		bootPath.Append("launch/HaikuRemoteDesktop");
+		BEntry bootEntry(bootPath.Path());
+		if (bootEntry.Exists()) {
+			fStartOnBoot->SetValue(B_CONTROL_ON);
+		}
+	}
+
+	fRequireAuth = new BCheckBox("RequireAuth",
+		"Require a password or PIN to connect", new BMessage(MSG_TOGGLE_AUTH));
+	fRequireAuth->SetValue(fSettings->HasPassword() ? B_CONTROL_ON : B_CONTROL_OFF);
+
+	fPasswordInput = new BTextControl("PasswordInput", "Password / PIN:", "", NULL);
+	fPasswordInput->SetAlignment(B_ALIGN_RIGHT, B_ALIGN_LEFT);
+	fPasswordInput->TextView()->HideTyping(true);
+
+	fPasswordHintView = new BStringView("PasswordHint", "");
+	fPasswordHintView->SetFont(&smallFont);
+
+	BLayoutItem* portLabelItem = fPortInput->CreateLabelLayoutItem();
+	portLabelItem->SetExplicitMinSize(BSize(labelColWidth, B_SIZE_UNSET));
+	portLabelItem->SetExplicitMaxSize(BSize(labelColWidth, B_SIZE_UNSET));
+
+	BLayoutItem* passLabelItem = fPasswordInput->CreateLabelLayoutItem();
+	passLabelItem->SetExplicitMinSize(BSize(labelColWidth, B_SIZE_UNSET));
+	passLabelItem->SetExplicitMaxSize(BSize(labelColWidth, B_SIZE_UNSET));
+	BLayoutItem* passTextItem = fPasswordInput->CreateTextViewLayoutItem();
+	passTextItem->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
+
+	BView* optionsContent = new BView("OptionsContent", 0);
+	optionsContent->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+	BLayoutBuilder::Grid<>(optionsContent, B_USE_DEFAULT_SPACING, B_USE_DEFAULT_SPACING)
+		.SetInsets(B_USE_DEFAULT_SPACING)
+		.Add(portLabelItem, 0, 0)
+		.AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING, 1, 0)
+			.Add(fPortInput->CreateTextViewLayoutItem())
+			.Add(portHint)
+			.AddGlue()
+		.End()
+		.Add(fStartOnBoot, 0, 1, 2, 1)
+		.Add(fRequireAuth, 0, 2, 2, 1)
+		.Add(passLabelItem, 0, 3)
+		.Add(passTextItem, 1, 3)
+		.Add(fPasswordHintView, 1, 4)
+		.SetColumnWeight(0, 0.0f)
+		.SetColumnWeight(1, 1.0f);
+	optionsBox->AddChild(optionsContent);
+
+	// General Tab
+	BView* generalTab = new BView("General", 0);
+	generalTab->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+	BLayoutBuilder::Group<>(generalTab, B_VERTICAL, B_USE_DEFAULT_SPACING)
+		.SetInsets(B_USE_WINDOW_INSETS)
+		.Add(serviceBox)
+		.Add(optionsBox)
+		.AddGlue();
+
+	// --- Certificates Tab (Advanced) ---
+	BStringView* certInfo = new BStringView("CertInfo",
+		"Desktop Sharing encrypts connections with HTTPS. You can regenerate or customize the keys below.");
+	certInfo->SetFont(&smallFont);
+
+	fCertView = new BTextView("CertView");
+	fCertView->MakeEditable(true);
+	fCertView->SetFontAndColor(be_fixed_font);
+	fCertView->SetText(fSettings->ReadContent(fSettings->SSLCertPath()).String());
+	BScrollView* certScroll = new BScrollView("CertScroll", fCertView, 0, false, true);
+	certScroll->SetExplicitMinSize(BSize(420.0f, 100.0f));
+
+	fKeyView = new BTextView("KeyView");
+	fKeyView->MakeEditable(true);
+	fKeyView->SetFontAndColor(be_fixed_font);
+	fKeyView->SetText(fSettings->ReadContent(fSettings->SSLKeyPath()).String());
+	BScrollView* keyScroll = new BScrollView("KeyScroll", fKeyView, 0, false, true);
+	keyScroll->SetExplicitMinSize(BSize(420.0f, 100.0f));
+
+	fGenerateButton = new BButton("GenerateKeys", "Regenerate Self-Signed Keys",
+		new BMessage(MSG_GENERATE_CERTS));
+
+	BView* certsTab = new BView("Certificates", 0);
+	certsTab->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
+	BLayoutBuilder::Group<>(certsTab, B_VERTICAL, B_USE_SMALL_SPACING)
+		.SetInsets(B_USE_WINDOW_INSETS)
+		.Add(certInfo)
+		.AddStrut(4.0f)
+		.Add(new BStringView("CertLabel", "SSL Certificate (PEM):"))
+		.Add(certScroll, 1.0f)
+		.AddStrut(4.0f)
+		.Add(new BStringView("KeyLabel", "SSL Private Key (PEM):"))
+		.Add(keyScroll, 1.0f)
+		.AddStrut(4.0f)
+		.AddGroup(B_HORIZONTAL)
+			.AddGlue()
+			.Add(fGenerateButton)
+		.End();
+
+	// Tab View
+	BTabView* tabView = new BTabView("TabView", B_WIDTH_FROM_LABEL);
+	tabView->AddTab(generalTab);
+	tabView->AddTab(certsTab);
+
+	// Bottom Action Row
+	fFeedbackView = new BStringView("FeedbackView", "");
+	fFeedbackView->SetFont(&smallFont);
+
+	fApplyButton = new BButton("Apply", "Apply", new BMessage(MSG_APPLY_SETTINGS));
+	SetDefaultButton(fApplyButton);
+
+	BLayoutBuilder::Group<>(this, B_VERTICAL, B_USE_DEFAULT_SPACING)
+		.SetInsets(B_USE_WINDOW_INSETS)
+		.Add(tabView, 1.0f)
+		.AddGroup(B_HORIZONTAL, B_USE_DEFAULT_SPACING)
+			.Add(fFeedbackView)
+			.AddGlue()
+			.Add(fApplyButton)
+		.End();
+
+	_UpdateAuthControls();
+	_UpdateServiceStatus();
+	fStatusRunner = new BMessageRunner(BMessenger(this),
+		new BMessage(MSG_REFRESH_STATUS), 2000000);
+
+	CenterOnScreen();
 }
+
 
 SettingsWindow::~SettingsWindow() {
-    delete fStatusRunner;
+	delete fStatusRunner;
+	delete fFeedbackRunner;
 }
+
+
+void SettingsWindow::_UpdateAuthControls() {
+	bool requireAuth = (fRequireAuth && fRequireAuth->Value() == B_CONTROL_ON);
+	if (fPasswordInput) {
+		fPasswordInput->SetEnabled(requireAuth);
+	}
+	if (fPasswordHintView) {
+		if (!requireAuth) {
+			fPasswordHintView->SetText("Anyone on your local network can connect.");
+		} else if (fSettings->HasPassword()) {
+			fPasswordHintView->SetText("Password is set. Leave blank to keep current password.");
+		} else {
+			fPasswordHintView->SetText("Enter a password or PIN and click Apply.");
+		}
+	}
+}
+
+
+void SettingsWindow::_ShowFeedback(const char* text) {
+	if (fFeedbackView) {
+		fFeedbackView->SetText(text ? text : "");
+	}
+	delete fFeedbackRunner;
+	fFeedbackRunner = NULL;
+	if (text && text[0] != '\0') {
+		fFeedbackRunner = new BMessageRunner(BMessenger(this),
+			new BMessage(MSG_CLEAR_FEEDBACK), 3500000, 1);
+	}
+}
+
 
 BString SettingsWindow::_DetectConnectionUrl() const {
-    BString ip("localhost");
-    struct ifaddrs* ifaddr = NULL;
-    if (getifaddrs(&ifaddr) == 0) {
-        for (struct ifaddrs* ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
-            if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
-                continue;
-            if ((ifa->ifa_flags & IFF_LOOPBACK) != 0 || (ifa->ifa_flags & IFF_UP) == 0)
-                continue;
-            struct sockaddr_in* sin = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr);
-            char buf[INET_ADDRSTRLEN];
-            if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) != NULL
-                && strcmp(buf, "0.0.0.0") != 0) {
-                ip = buf;
-                break;
-            }
-        }
-        freeifaddrs(ifaddr);
-    }
-    BString url;
-    url.SetToFormat("https://%s:%u", ip.String(), fSettings->Port());
-    return url;
+	BString ip("localhost");
+	struct ifaddrs* ifaddr = NULL;
+	if (getifaddrs(&ifaddr) == 0) {
+		for (struct ifaddrs* ifa = ifaddr; ifa != NULL; ifa = ifa->ifa_next) {
+			if (!ifa->ifa_addr || ifa->ifa_addr->sa_family != AF_INET)
+				continue;
+			if ((ifa->ifa_flags & IFF_LOOPBACK) != 0 || (ifa->ifa_flags & IFF_UP) == 0)
+				continue;
+			struct sockaddr_in* sin = reinterpret_cast<struct sockaddr_in*>(ifa->ifa_addr);
+			char buf[INET_ADDRSTRLEN];
+			if (inet_ntop(AF_INET, &sin->sin_addr, buf, sizeof(buf)) != NULL
+				&& strcmp(buf, "0.0.0.0") != 0) {
+				ip = buf;
+				break;
+			}
+		}
+		freeifaddrs(ifaddr);
+	}
+	BString url;
+	url.SetToFormat("https://%s:%u", ip.String(), fSettings->Port());
+	return url;
 }
+
 
 void SettingsWindow::_UpdateServiceStatus() {
-    bool running = BMessenger(kServerSignature).IsValid();
-    if (fStatusView) {
-        fStatusView->SetText(running ? "Status: Running" : "Status: Stopped");
-    }
-    if (fToggleServiceButton) {
-        fToggleServiceButton->SetLabel(running ? "Stop Service" : "Start Service");
-    }
-    if (fUrlControl) {
-        fUrlControl->SetText(_DetectConnectionUrl().String());
-    }
+	bool running = BMessenger(kServerSignature).IsValid();
+	if (fStatusValueView) {
+		fStatusValueView->SetText(running ? "Running" : "Stopped");
+	}
+	if (fToggleServiceButton) {
+		fToggleServiceButton->SetLabel(running ? "Stop Service" : "Start Service");
+	}
+	if (fUrlControl) {
+		fUrlControl->SetText(_DetectConnectionUrl().String());
+	}
 }
+
 
 void SettingsWindow::MessageReceived(BMessage* msg) {
-    switch (msg->what) {
-        case MSG_REFRESH_STATUS:
-            _UpdateServiceStatus();
-            break;
-        case MSG_COPY_URL: {
-            BString url = _DetectConnectionUrl();
-            if (be_clipboard->Lock()) {
-                be_clipboard->Clear();
-                BMessage* clip = be_clipboard->Data();
-                if (clip) {
-                    clip->AddData("text/plain", B_MIME_TYPE, url.String(), url.Length());
-                    be_clipboard->Commit();
-                }
-                be_clipboard->Unlock();
-            }
-            break;
-        }
-        case MSG_TOGGLE_SERVICE: {
-            BMessenger srv(kServerSignature);
-            if (srv.IsValid()) {
-                srv.SendMessage(B_QUIT_REQUESTED);
-            } else {
-                entry_ref ref;
-                if (get_ref_for_path(kServerBinaryPath, &ref) == B_OK) {
-                    be_roster->Launch(&ref);
-                } else {
-                    be_roster->Launch(kServerSignature);
-                }
-            }
-            snooze(300000);
-            _UpdateServiceStatus();
-            break;
-        }
-        case MSG_GENERATE_CERTS: {
-            BAlert* alert = new BAlert("Confirm", "Are you sure you want to regenerate the certificates? Any manual changes will be lost.", "Cancel", "Regenerate");
-            int32 result = alert->Go();
-            if (result == 1) {
-                if (fSettings->GenerateCertificates() == B_OK) {
-                   fCertView->SetText(fSettings->ReadContent(fSettings->SSLCertPath()).String());
-                   fKeyView->SetText(fSettings->ReadContent(fSettings->SSLKeyPath()).String());
-                } else {
-                   (new BAlert("Error", "Failed to generate certificates.", "OK"))->Go();
-                }
-            }
-            break;
-        }
-        case MSG_APPLY_SETTINGS: {
-            char *endPtr = nullptr;
-            long portVal = strtol(fPortInput->Text(), &endPtr, 10);
-            if (!endPtr || *endPtr != '\0' || portVal < 1 || portVal > 65535) {
-                (new BAlert("Invalid Port",
-                            "Please enter a valid TCP port between 1 and 65535.",
-                            "OK"))->Go();
-                break;
-            }
-            fSettings->SetPort((uint16)portVal);
+	switch (msg->what) {
+		case MSG_REFRESH_STATUS:
+			_UpdateServiceStatus();
+			break;
 
-            if (fRequireAuth->Value() == B_CONTROL_ON) {
-                const char* pw = fPasswordInput->Text();
-                if (pw && pw[0] != '\0') {
-                    fSettings->SetPassword(pw);
-                } else if (!fSettings->HasPassword()) {
-                    (new BAlert("Password Required",
-                                "Please enter a password or PIN, or uncheck 'Require password / PIN to connect'.",
-                                "OK"))->Go();
-                    break;
-                }
-            } else {
-                fSettings->ClearPassword();
-            }
-            
-            // Handle Start on Boot
-            BPath bootPath;
-            if (find_directory(B_USER_BOOT_DIRECTORY, &bootPath) == B_OK) {
-                 bootPath.Append("launch");
-                 create_directory(bootPath.Path(), 0755); // Ensure directory exists
-                 bootPath.Append("HaikuRemoteDesktop");
-                 
-                 BEntry bootEntry(bootPath.Path());
-                 
-                 if (fStartOnBoot->Value() == B_CONTROL_ON) {
-                     if (!bootEntry.Exists()) {
-                         // Create Symlink
-                         BPath appPath;
-                         // Assuming standard install location: /system/apps/HaikuRemoteDesktop/HaikuRemoteDesktop
-                         // Or try to find via be_app? But we are the preflet.
-                         // Standard package install location is reliable.
-                         BDirectory bootDir;
-                         BPath launchDir;
-                         find_directory(B_USER_BOOT_DIRECTORY, &launchDir);
-                         launchDir.Append("launch");
-                         bootDir.SetTo(launchDir.Path());
-                         
-                         bootDir.CreateSymLink("HaikuRemoteDesktop", "/system/apps/HaikuRemoteDesktop/HaikuRemoteDesktop", NULL);
-                     }
-                 } else {
-                     if (bootEntry.Exists()) {
-                         bootEntry.Remove();
-                     }
-                 }
-            }
-            
-            // Write content back to files
-            fSettings->WriteContent(fSettings->SSLCertPath(), fCertView->Text());
-            fSettings->WriteContent(fSettings->SSLKeyPath(), fKeyView->Text());
-            
-            if (fSettings->Save() == B_OK) {
-                // Notify Server App to Restart Server Logic
-                BMessenger messenger("application/x-vnd.Haiku-ScreenCaster");
-                if (messenger.IsValid()) {
-                    BMessage updateMsg('stch'); // Settings Changed
-                    messenger.SendMessage(&updateMsg);
-                }
-            } else {
-                fprintf(stderr, "Failed to save settings\n");
-            }
-            break;
-        }
-        default:
-            BWindow::MessageReceived(msg);
-    }
+		case MSG_CLEAR_FEEDBACK:
+			if (fFeedbackView)
+				fFeedbackView->SetText("");
+			delete fFeedbackRunner;
+			fFeedbackRunner = NULL;
+			break;
+
+		case MSG_TOGGLE_AUTH:
+			_UpdateAuthControls();
+			if (fRequireAuth->Value() == B_CONTROL_ON && !fSettings->HasPassword()) {
+				fPasswordInput->MakeFocus(true);
+			}
+			break;
+
+		case MSG_COPY_URL: {
+			BString url = _DetectConnectionUrl();
+			if (be_clipboard->Lock()) {
+				be_clipboard->Clear();
+				BMessage* clip = be_clipboard->Data();
+				if (clip) {
+					clip->AddData("text/plain", B_MIME_TYPE, url.String(), url.Length());
+					be_clipboard->Commit();
+				}
+				be_clipboard->Unlock();
+			}
+			_ShowFeedback("Connection URL copied to clipboard.");
+			break;
+		}
+
+		case MSG_TOGGLE_SERVICE: {
+			BMessenger srv(kServerSignature);
+			if (srv.IsValid()) {
+				srv.SendMessage(B_QUIT_REQUESTED);
+				_ShowFeedback("Stopping Desktop Sharing...");
+			} else {
+				entry_ref ref;
+				if (get_ref_for_path(kServerBinaryPath, &ref) == B_OK) {
+					be_roster->Launch(&ref);
+				} else {
+					be_roster->Launch(kServerSignature);
+				}
+				_ShowFeedback("Starting Desktop Sharing...");
+			}
+			snooze(300000);
+			_UpdateServiceStatus();
+			break;
+		}
+
+		case MSG_GENERATE_CERTS: {
+			BAlert* alert = new BAlert("Confirm",
+				"Regenerate the self-signed HTTPS certificate and private key? Any manual edits will be replaced.",
+				"Cancel", "Regenerate");
+			if (alert->Go() == 1) {
+				if (fSettings->GenerateCertificates() == B_OK) {
+					fCertView->SetText(fSettings->ReadContent(fSettings->SSLCertPath()).String());
+					fKeyView->SetText(fSettings->ReadContent(fSettings->SSLKeyPath()).String());
+					_ShowFeedback("New self-signed keys generated. Click Apply to reload.");
+				} else {
+					(new BAlert("Error", "Failed to generate certificates.", "OK"))->Go();
+				}
+			}
+			break;
+		}
+
+		case MSG_APPLY_SETTINGS: {
+			char* endPtr = nullptr;
+			long portVal = strtol(fPortInput->Text(), &endPtr, 10);
+			if (!endPtr || *endPtr != '\0' || portVal < 1 || portVal > 65535) {
+				(new BAlert("Invalid Port",
+					"Please enter a valid TCP port between 1 and 65535.",
+					"OK"))->Go();
+				break;
+			}
+			fSettings->SetPort((uint16)portVal);
+
+			if (fRequireAuth->Value() == B_CONTROL_ON) {
+				const char* pw = fPasswordInput->Text();
+				if (pw && pw[0] != '\0') {
+					fSettings->SetPassword(pw);
+				} else if (!fSettings->HasPassword()) {
+					(new BAlert("Password Required",
+						"Please enter a password or PIN, or uncheck 'Require a password or PIN to connect'.",
+						"OK"))->Go();
+					break;
+				}
+			} else {
+				fSettings->ClearPassword();
+			}
+
+			// Handle Start on Boot symlink
+			BPath bootPath;
+			if (find_directory(B_USER_BOOT_DIRECTORY, &bootPath) == B_OK) {
+				bootPath.Append("launch");
+				create_directory(bootPath.Path(), 0755);
+				bootPath.Append("HaikuRemoteDesktop");
+
+				BEntry bootEntry(bootPath.Path());
+				if (fStartOnBoot->Value() == B_CONTROL_ON) {
+					if (!bootEntry.Exists()) {
+						BPath launchDir;
+						find_directory(B_USER_BOOT_DIRECTORY, &launchDir);
+						launchDir.Append("launch");
+						BDirectory bootDir(launchDir.Path());
+						bootDir.CreateSymLink("HaikuRemoteDesktop",
+							"/system/apps/HaikuRemoteDesktop/HaikuRemoteDesktop", NULL);
+					}
+				} else if (bootEntry.Exists()) {
+					bootEntry.Remove();
+				}
+			}
+
+			// Write certificate and key content
+			fSettings->WriteContent(fSettings->SSLCertPath(), fCertView->Text());
+			fSettings->WriteContent(fSettings->SSLKeyPath(), fKeyView->Text());
+
+			if (fSettings->Save() == B_OK) {
+				fPasswordInput->SetText("");
+				_UpdateAuthControls();
+				_UpdateServiceStatus();
+
+				BMessenger messenger(kServerSignature);
+				if (messenger.IsValid()) {
+					BMessage updateMsg('stch');
+					messenger.SendMessage(&updateMsg);
+				}
+				_ShowFeedback("Settings applied.");
+			} else {
+				(new BAlert("Error", "Failed to save settings.", "OK"))->Go();
+			}
+			break;
+		}
+
+		default:
+			BWindow::MessageReceived(msg);
+	}
 }
 
+
 bool SettingsWindow::QuitRequested() {
-    be_app->PostMessage(B_QUIT_REQUESTED);
-    return true;
+	be_app->PostMessage(B_QUIT_REQUESTED);
+	return true;
 }
