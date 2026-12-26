@@ -424,16 +424,22 @@ VenusEncoder::Init(int width, int height, int32 bitrateKbps, int32 fps,
         return B_BAD_VALUE;
 
     const VenusTransportApi &api = GetVenusApi();
-    if (!api.ready)
+    if (!api.ready) {
+        fprintf(stderr, "VenusEncoder: libvenus_transport.so unavailable or missing symbols\n");
         return B_UNSUPPORTED;
+    }
 
     bool hasCaptureFlag = false;
     fClient = ConnectBestChannel(api, &hasCaptureFlag);
-    if (!fClient)
+    if (!fClient) {
+        fprintf(stderr, "VenusEncoder: failed to connect to Venus transport\n");
         return B_ERROR;
+    }
 
     const VenusRspHello *hello = api.info(fClient);
     if (!hello || (hello->server_features & kVenusFeatVideoEncode) == 0) {
+        fprintf(stderr, "VenusEncoder: server does not advertise VIDEO_ENCODE (features=0x%x)\n",
+                hello ? hello->server_features : 0U);
         Shutdown();
         return B_UNSUPPORTED;
     }
@@ -441,6 +447,7 @@ VenusEncoder::Init(int width, int height, int32 bitrateKbps, int32 fps,
     VenusRspVideoEncQueryCaps caps;
     memset(&caps, 0, sizeof(caps));
     if (api.enc_query_caps(fClient, &caps) != 0) {
+        fprintf(stderr, "VenusEncoder: enc_query_caps failed (video worker unavailable?)\n");
         Shutdown();
         return B_ERROR;
     }

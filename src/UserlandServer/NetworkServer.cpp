@@ -43,6 +43,9 @@ NetworkServer::NetworkServer(port_id inputPort)
       fScreenCapture(nullptr) {
     fWakePipe[0] = -1;
     fWakePipe[1] = -1;
+    fCaptureWakeSem = -1;
+    fCaptureIdleSleepingFlag = nullptr;
+    fInputActiveFlag = nullptr;
     SSL_library_init();
     OpenSSL_add_all_algorithms();
     SSL_load_error_strings();
@@ -1274,6 +1277,26 @@ void
 NetworkServer::WakeCapture() {
     if (fTarget.IsValid()) {
         fTarget.SendMessage(MSG_WAKE_CAPTURE);
+    }
+}
+
+void
+NetworkServer::SetCaptureWakeState(sem_id captureSem, int32 *idleSleepingFlag,
+                                   int32 *inputActiveFlag) {
+    fCaptureWakeSem = captureSem;
+    fCaptureIdleSleepingFlag = idleSleepingFlag;
+    fInputActiveFlag = inputActiveFlag;
+}
+
+void
+NetworkServer::NotifyInputActivity() {
+    if (fInputActiveFlag) {
+        atomic_set(fInputActiveFlag, 1);
+    }
+    if (fCaptureIdleSleepingFlag && fCaptureWakeSem >= 0) {
+        if (atomic_get_and_set(fCaptureIdleSleepingFlag, 0) == 1) {
+            release_sem_etc(fCaptureWakeSem, 1, B_DO_NOT_RESCHEDULE);
+        }
     }
 }
 

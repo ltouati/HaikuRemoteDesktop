@@ -13,6 +13,7 @@
 #include <x264.h>
 
 #include "VenusEncoder.h"
+#include "FrameOptimizer.h"
 
 class VideoEncoder {
 public:
@@ -56,6 +57,7 @@ private:
                                    int width, int height);
 
     VenusEncoder fVenusEncoder;
+    FrameChangeDetector fChangeDetector;
     bool fUseVenus;
     bool fLastFrameUnchanged;
     bool fPendingResize;

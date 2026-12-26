@@ -14,6 +14,7 @@
 #include <Screen.h>
 #include <Clipboard.h>
 #include "Settings.h"
+#include "FrameOptimizer.h"
 
 #define APP_SIGNATURE "application/x-vnd.Haiku-ScreenCaster"
 #define AREA_NAME "screen_capture_shm"
@@ -38,6 +39,8 @@ public:
         fTargetFps = 30;
         fFrameWaitTime = 33333; // ~30 FPS
         fForceNextKeyframe = 0;
+        fCaptureIdleSleeping = 0;
+        fInputActive = 0;
         fCaptureSem = create_sem(0, "CaptureSignal");
     }
 
@@ -110,6 +113,7 @@ public:
         }
 
         fNetworkServer->SetTarget(BMessenger(this));
+        fNetworkServer->SetCaptureWakeState(fCaptureSem, &fCaptureIdleSleeping, &fInputActive);
         
         fNetworkThread = spawn_thread(_NetworkLoopSync, "Network Server",
                                       B_NORMAL_PRIORITY, this);
@@ -279,6 +283,7 @@ public:
              // Show alert?
         } else {
              fNetworkServer->SetTarget(BMessenger(this));
+             fNetworkServer->SetCaptureWakeState(fCaptureSem, &fCaptureIdleSleeping, &fInputActive);
              fNetworkThread = spawn_thread(_NetworkLoopSync, "Network Server", B_NORMAL_PRIORITY, this);
              resume_thread(fNetworkThread);
              BNotification notification(B_INFORMATION_NOTIFICATION);
@@ -308,6 +313,9 @@ private:
 
     int fFrameCount;
     int32 fForceNextKeyframe;
+    int32 fCaptureIdleSleeping;
+    int32 fInputActive;
+    AdaptiveFramePacer fFramePacer;
     sem_id fCaptureSem;
 
     static status_t _NetworkLoopSync(void *data) {
@@ -418,10 +426,21 @@ private:
     }
 
     status_t _CaptureLoop() {
-        bigtime_t lastKeyframeTime = system_time();
+        fFramePacer.Reset();
+        atomic_set(&fCaptureIdleSleeping, 0);
+        atomic_set(&fInputActive, 0);
         bigtime_t nextFrameTime = system_time();
+        bool lastFrameChanged = true;
 
         while (fCapturing && !fTerminating) {
+            if (atomic_get_and_set(&fInputActive, 0) != 0) {
+                fFramePacer.OnInputActivity();
+                lastFrameChanged = true;
+            }
+
+            const bigtime_t targetWait = (bigtime_t)fFramePacer.NextWaitUs(
+                lastFrameChanged, (int64_t)fFrameWaitTime);
+
             // Absolute Timing Loop: Sleep only the remainder of the frame budget
             bigtime_t now = system_time();
             bigtime_t waitTime = nextFrameTime - now;
@@ -429,16 +448,28 @@ private:
             if (waitTime < 0) {
                 // If extremely late (e.g. paused/lag spike > 100ms), reset schedule
                 if (waitTime < -100000) nextFrameTime = now;
-                // We are late or just starting
                 waitTime = 0;
+            } else if (waitTime > targetWait) {
+                waitTime = targetWait;
+                nextFrameTime = now + waitTime;
             }
 
-            acquire_sem_etc(fCaptureSem, 1, B_RELATIVE_TIMEOUT, waitTime);
+            if (fFramePacer.IsIdleBackedOff() && waitTime > 0) {
+                atomic_set(&fCaptureIdleSleeping, 1);
+            }
+            status_t semStatus = acquire_sem_etc(fCaptureSem, 1, B_RELATIVE_TIMEOUT, waitTime);
+            atomic_set(&fCaptureIdleSleeping, 0);
             if (!fCapturing || fTerminating)
                 break;
-            
-            // Advance schedule for next frame
-            nextFrameTime += fFrameWaitTime;
+
+            if (semStatus == B_OK && atomic_get_and_set(&fInputActive, 0) != 0) {
+                // Woken early by mouse/keyboard input during idle backoff
+                fFramePacer.OnInputActivity();
+                nextFrameTime = system_time() + fFrameWaitTime;
+            } else {
+                // Advance schedule for next frame
+                nextFrameTime += targetWait;
+            }
 
             int64 pts = fFrameCount++;
 
@@ -447,10 +478,8 @@ private:
             const bool kmsCapture = fVideoEncoder->UsesKmsCapture();
 
             if (!kmsCapture) {
-                // Disable waitRetrace (false) to let fFrameWaitTime control the FPS.
-                // Otherwise, WaitForRetrace + acquire_sem delay caps us at ~30FPS on 60Hz systems.
                 if (fScreenCapture->Capture(false) != B_OK) {
-                    snooze(10000); // Wait bit more if screen not ready
+                    snooze(10000);
                     continue;
                 }
 
@@ -464,10 +493,6 @@ private:
             }
 
             bool forceKeyframe = (atomic_get_and_set(&fForceNextKeyframe, 0) != 0);
-            now = system_time();
-            if (!kmsCapture && (now - lastKeyframeTime > 5000000)) {
-                forceKeyframe = true;
-            }
 
             status_t encStatus = fVideoEncoder->Encode(frameBits, frameStride, pts, forceKeyframe);
             if (encStatus != B_OK) {
@@ -488,8 +513,11 @@ private:
             }
 
             if (fVideoEncoder->LastFrameUnchanged()) {
+                lastFrameChanged = false;
                 continue;
             }
+
+            lastFrameChanged = true;
 
             vpx_codec_iter_t iter = nullptr;
             const vpx_codec_cx_pkt_t *pkt = nullptr;
@@ -497,7 +525,6 @@ private:
             while ((pkt = fVideoEncoder->GetNextPacket(&iter)) != nullptr) {
                 if (pkt->kind == VPX_CODEC_CX_FRAME_PKT) {
                     bool isKey = (pkt->data.frame.flags & VPX_FRAME_IS_KEY);
-                    if (isKey) lastKeyframeTime = system_time();
 
                     // Construct Payload: [Meta(1)] + [Frame(N)] + [Magic(4)]
                     size_t frameSz = pkt->data.frame.sz;
@@ -533,9 +560,6 @@ private:
                     fNetworkServer->Broadcast(vec, 4, isKey);
                 }
             }
-
-            // printf("Process Time: %ld us (Wait: %ld us)\n", endProcess - startProcess, waitTime);
-            // Only print if taking too long (> 10ms)
         }
         return B_OK;
     }

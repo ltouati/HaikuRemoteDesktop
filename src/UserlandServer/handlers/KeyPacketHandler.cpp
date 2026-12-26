@@ -53,6 +53,7 @@ KeyPacketHandler::Handle(NetworkServer *server, NetworkServer::ClientState *clie
 
     port_id inputPort = server->GetInputPort();
     if (inputPort >= 0) write_port(inputPort, 0, &driverEvent, sizeof(driverEvent));
+    server->NotifyInputActivity();
 }
 
 void

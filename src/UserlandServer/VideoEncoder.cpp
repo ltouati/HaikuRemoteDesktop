@@ -69,6 +69,7 @@ VideoEncoder::_Cleanup() {
     fPendingResize = false;
     fPendingWidth = 0;
     fPendingHeight = 0;
+    fChangeDetector.Reset();
 }
 
 status_t
@@ -95,12 +96,21 @@ VideoEncoder::Init(const int width, const int height, int32 bitrateKbps,
 
     // 2. Software fallback: x264 for H.264
     if (fCodecName == "h264") {
+        system_info sysInfo;
+        int x264Threads = 2;
+        if (get_system_info(&sysInfo) == B_OK && sysInfo.cpu_count > 0) {
+            x264Threads = (int)sysInfo.cpu_count;
+            if (x264Threads > 4) x264Threads = 4;
+        }
+
         x264_param_default_preset(&fX264Param, "ultrafast", "zerolatency");
         fX264Param.i_width = width;
         fX264Param.i_height = height;
+        fX264Param.i_threads = x264Threads;
+        fX264Param.b_sliced_threads = 1;
         fX264Param.i_fps_num = (uint32_t)fFps;
         fX264Param.i_fps_den = 1;
-        fX264Param.i_keyint_max = fFps * 5;
+        fX264Param.i_keyint_max = fFps * 10;
         fX264Param.b_intra_refresh = 0;
         fX264Param.rc.i_rc_method = X264_RC_ABR;
         fX264Param.rc.i_bitrate = bitrateKbps;
@@ -121,8 +131,8 @@ VideoEncoder::Init(const int width, const int height, int32 bitrateKbps,
         }
 
         fInitialized = true;
-        printf("VideoEncoder: active (x264 software, %dx%d @ %dfps %dkbps)\n",
-               width, height, fFps, bitrateKbps);
+        printf("VideoEncoder: active (x264 software, %dx%d @ %dfps %dkbps, %d threads)\n",
+               width, height, fFps, bitrateKbps, x264Threads);
         fflush(stdout);
         return B_OK;
     }
@@ -249,6 +259,17 @@ VideoEncoder::Encode(const uint8 *bits, int32 stride, int64 pts, const bool forc
     fPendingResize = false;
 
     if (!fInitialized) return B_NO_INIT;
+
+    // Skip RGB->YUV420 conversion, SHM upload, and encoding on static frames
+    // (KMS capture does its own frame-sequence skip on the host GPU side).
+    if (!UsesKmsCapture()) {
+        if (!bits) return B_BAD_VALUE;
+        if (!fChangeDetector.HasChangedAndUpdate(bits, fEncWidth, fEncHeight, stride, forceKeyframe)) {
+            fLastFrameUnchanged = true;
+            fCurrentNal = 0;
+            return B_OK;
+        }
+    }
 
     if (fUseVenus) {
         const uint8 *pktData = nullptr;

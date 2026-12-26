@@ -57,6 +57,8 @@ public:
     void SetScreenCapture(ScreenCapture *screenCapture);
 
     void WakeCapture();
+    void SetCaptureWakeState(sem_id captureSem, int32 *idleSleepingFlag, int32 *inputActiveFlag);
+    void NotifyInputActivity();
 
     // Process socket events (Non-blocking)
     void ProcessEvents();
@@ -127,6 +129,9 @@ private:
     bool _FlushClientLocked(ClientState *client);
 
     BMessenger fTarget;
+    sem_id fCaptureWakeSem;
+    int32 *fCaptureIdleSleepingFlag;
+    int32 *fInputActiveFlag;
     int32 fWebSocketClientCount;
     BLocker fLock;
     QualityState fQuality;

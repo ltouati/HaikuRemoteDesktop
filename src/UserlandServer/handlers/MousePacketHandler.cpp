@@ -42,4 +42,5 @@ MousePacketHandler::Handle(NetworkServer *server, NetworkServer::ClientState *cl
     if (inputPort >= 0) {
         write_port(inputPort, 0, &driverEvent, sizeof(driverEvent));
     }
+    server->NotifyInputActivity();
 }
