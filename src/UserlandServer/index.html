@@ -6,13 +6,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Haiku Remote Desktop</title>
     <link href="style.css" rel="stylesheet">
-    <!-- Google Fonts -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 
-    <!-- Protobuf -->
-    <script src="https://cdn.jsdelivr.net/npm/protobufjs@7.2.5/dist/protobuf.min.js"></script>
+    <!-- Local Protobuf bundle (offline LAN safe) -->
+    <script src="protobuf.min.js"></script>
     <script src="messages.js?v=2"></script>
     <link rel="manifest" href="manifest.json">
 
@@ -68,6 +64,39 @@
             <div class="w-12 h-12 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin mb-4">
             </div>
             <div class="text-zinc-300 font-medium animate-pulse" id="loading-text">Connecting to Server...</div>
+        </div>
+
+        <!-- Authentication Modal -->
+        <div id="auth-overlay"
+            class="hidden absolute inset-0 flex items-center justify-center z-50 bg-zinc-950/90 backdrop-blur-md">
+            <form id="auth-form" onsubmit="submitAuth(event)"
+                class="w-full max-w-sm bg-zinc-900 border border-zinc-800 rounded-2xl p-6 shadow-2xl space-y-4">
+                <div>
+                    <h2 class="text-lg font-semibold text-white">Haiku Remote Desktop</h2>
+                    <p class="text-xs text-zinc-400 mt-1">Enter the access password or PIN to connect.</p>
+                </div>
+                <input id="auth-password" type="password" autocomplete="current-password" placeholder="Password / PIN"
+                    class="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white outline-none focus:border-indigo-500" />
+                <div id="auth-error" class="hidden text-xs text-red-400"></div>
+                <button type="submit"
+                    class="w-full py-2 bg-indigo-600 hover:bg-indigo-500 text-white text-sm font-medium rounded-lg transition-colors">
+                    Unlock &amp; Connect
+                </button>
+            </form>
+        </div>
+
+        <!-- Drag & Drop Upload Overlay -->
+        <div id="drop-overlay"
+            class="hidden pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-indigo-950/70 border-4 border-dashed border-indigo-400 rounded-2xl m-4 backdrop-blur-sm">
+            <div class="text-center">
+                <div class="text-xl font-semibold text-white">Drop files to upload to Haiku Desktop</div>
+                <div class="text-xs text-indigo-200 mt-1">Max 64 MiB per file</div>
+            </div>
+        </div>
+
+        <!-- Toast Notification -->
+        <div id="toast"
+            class="hidden fixed bottom-5 left-1/2 -translate-x-1/2 z-50 bg-zinc-900 border border-zinc-700 text-zinc-100 text-xs px-4 py-2.5 rounded-xl shadow-xl">
         </div>
 
         <!-- Canvas -->
@@ -209,10 +238,46 @@
                     <div class="text-sm font-medium text-zinc-200">Video Codec</div>
                     <select id="opt-codec" onchange="sendCodecChange()" aria-label="Video Codec"
                         class="bg-zinc-800 border border-zinc-700 text-zinc-300 text-xs rounded px-2 py-1 outline-none focus:border-indigo-500 cursor-pointer">
-                        <option value="vp8">VP8</option>
+                        <option value="h264" selected>H.264 (WebCodecs)</option>
                         <option value="vp9">VP9</option>
-                        <option value="h264">H.264 (WebCodecs)</option>
+                        <option value="vp8">VP8</option>
+                        <option value="av1">AV1 (HW)</option>
+                        <option value="hevc">HEVC (HW)</option>
                     </select>
+                </div>
+            </div>
+
+            <!-- Quick Keys -->
+            <div class="space-y-2 pt-2 border-t border-zinc-800">
+                <div class="text-sm font-semibold text-zinc-500 uppercase tracking-wider">Quick Keys</div>
+                <div class="grid grid-cols-3 gap-2">
+                    <button onclick="sendCombo('Escape', 0x1b, 0); this.blur()"
+                        class="px-2 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded text-xs text-zinc-200">Esc</button>
+                    <button onclick="sendCombo('Tab', 0x09, 0x0002); this.blur()"
+                        class="px-2 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded text-xs text-zinc-200">Cmd+Tab</button>
+                    <button onclick="sendCombo('KeyQ', 0x71, 0x0002); this.blur()"
+                        class="px-2 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded text-xs text-zinc-200">Cmd+Q</button>
+                    <button onclick="sendCombo('Delete', 0x7f, 0x0006); this.blur()"
+                        class="col-span-2 px-2 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded text-xs text-zinc-200">Ctrl+Alt+Del</button>
+                    <button onclick="sendCombo('PrintScreen', 0x10, 0); this.blur()"
+                        class="px-2 py-1.5 bg-zinc-800 hover:bg-zinc-700 border border-zinc-700 rounded text-xs text-zinc-200">PrtSc</button>
+                </div>
+            </div>
+
+            <!-- File Transfer -->
+            <div class="space-y-2 pt-2 border-t border-zinc-800">
+                <div class="flex items-center justify-between">
+                    <span class="text-sm font-semibold text-zinc-500 uppercase tracking-wider">Files (Desktop)</span>
+                    <button onclick="refreshFileList(); this.blur()"
+                        class="text-xs text-indigo-400 hover:text-indigo-300">Refresh</button>
+                </div>
+                <input type="file" id="file-upload-input" multiple class="hidden" onchange="uploadSelectedFiles(this.files); this.value=''" />
+                <button onclick="document.getElementById('file-upload-input').click(); this.blur()"
+                    class="w-full py-1.5 bg-zinc-800 hover:bg-indigo-500/20 border border-zinc-700 hover:border-indigo-500/50 rounded-lg text-xs text-zinc-200 transition-colors">
+                    Upload to Desktop (or Drag &amp; Drop)
+                </button>
+                <div id="desktop-file-list" class="max-h-32 overflow-y-auto space-y-1 text-xs text-zinc-400">
+                    <div class="text-zinc-600 italic">Click Refresh to list Desktop files</div>
                 </div>
             </div>
 
@@ -577,10 +642,163 @@
 
         function toggleFullscreen() {
             if (!document.fullscreenElement) {
-                document.documentElement.requestFullscreen();
+                document.documentElement.requestFullscreen().then(() => {
+                    if (navigator.keyboard && navigator.keyboard.lock) {
+                        navigator.keyboard.lock().catch(() => { });
+                    }
+                }).catch(() => { });
             } else {
+                if (navigator.keyboard && navigator.keyboard.unlock) {
+                    try { navigator.keyboard.unlock(); } catch (e) { }
+                }
                 if (document.exitFullscreen) document.exitFullscreen();
             }
+        }
+
+        let toastTimer = null;
+        function showToast(msg) {
+            const el = document.getElementById('toast');
+            if (!el) return;
+            el.textContent = msg;
+            el.classList.remove('hidden');
+            if (toastTimer) clearTimeout(toastTimer);
+            toastTimer = setTimeout(() => el.classList.add('hidden'), 3500);
+        }
+
+        function sendCombo(code, charCode, modifiers) {
+            sendEvent({ key: { keyCode: 0, down: true, modifiers: modifiers, keyUtf32: charCode, keyString: code } });
+            setTimeout(() => {
+                sendEvent({ key: { keyCode: 0, down: false, modifiers: modifiers, keyUtf32: charCode, keyString: code } });
+            }, 30);
+        }
+
+        async function uploadSelectedFiles(fileList) {
+            if (!fileList || fileList.length === 0) return;
+            for (const file of fileList) {
+                showToast(`Uploading ${file.name}...`);
+                try {
+                    const resp = await fetch(`/api/upload?name=${encodeURIComponent(file.name)}`, {
+                        method: 'POST',
+                        body: file
+                    });
+                    const res = await resp.json().catch(() => ({ ok: resp.ok }));
+                    if (resp.ok && res.ok) {
+                        showToast(`Uploaded ${file.name} to Haiku Desktop`);
+                    } else {
+                        showToast(`Upload failed: ${res.error || resp.status}`);
+                    }
+                } catch (err) {
+                    showToast(`Upload error: ${err.message}`);
+                }
+            }
+            refreshFileList();
+        }
+
+        async function refreshFileList() {
+            const container = document.getElementById('desktop-file-list');
+            if (!container) return;
+            try {
+                const resp = await fetch('/api/files');
+                if (!resp.ok) {
+                    container.innerHTML = '<div class="text-red-400">Unable to list files</div>';
+                    return;
+                }
+                const files = await resp.json();
+                container.innerHTML = '';
+                if (!files.length) {
+                    container.innerHTML = '<div class="text-zinc-600 italic">Desktop is empty</div>';
+                    return;
+                }
+                for (const f of files) {
+                    const row = document.createElement('a');
+                    row.href = `/api/download?name=${encodeURIComponent(f.name)}`;
+                    row.download = f.name;
+                    row.className = 'flex items-center justify-between px-2 py-1 rounded bg-zinc-800/60 hover:bg-zinc-700 text-zinc-200 truncate';
+                    const nameSpan = document.createElement('span');
+                    nameSpan.className = 'truncate pr-2';
+                    nameSpan.textContent = f.name;
+                    const sizeSpan = document.createElement('span');
+                    sizeSpan.className = 'text-zinc-500 font-mono shrink-0';
+                    sizeSpan.textContent = f.size >= 1048576
+                        ? (f.size / 1048576).toFixed(1) + 'M'
+                        : Math.max(1, Math.round(f.size / 1024)) + 'K';
+                    row.appendChild(nameSpan);
+                    row.appendChild(sizeSpan);
+                    container.appendChild(row);
+                }
+            } catch (e) {
+                container.innerHTML = '<div class="text-red-400">Error loading files</div>';
+            }
+        }
+
+        // Drag & Drop handlers on main container
+        (function setupDragAndDrop() {
+            const mainEl = document.getElementById('main-container');
+            const dropEl = document.getElementById('drop-overlay');
+            if (!mainEl || !dropEl) return;
+            let dragDepth = 0;
+            mainEl.addEventListener('dragenter', (e) => {
+                e.preventDefault();
+                dragDepth++;
+                dropEl.classList.remove('hidden');
+            });
+            mainEl.addEventListener('dragover', (e) => {
+                e.preventDefault();
+            });
+            mainEl.addEventListener('dragleave', (e) => {
+                e.preventDefault();
+                dragDepth = Math.max(0, dragDepth - 1);
+                if (dragDepth === 0) dropEl.classList.add('hidden');
+            });
+            mainEl.addEventListener('drop', (e) => {
+                e.preventDefault();
+                dragDepth = 0;
+                dropEl.classList.add('hidden');
+                if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                    uploadSelectedFiles(e.dataTransfer.files);
+                }
+            });
+        })();
+
+        async function submitAuth(e) {
+            e.preventDefault();
+            const pwInput = document.getElementById('auth-password');
+            const errEl = document.getElementById('auth-error');
+            errEl.classList.add('hidden');
+            try {
+                const resp = await fetch('/api/auth', {
+                    method: 'POST',
+                    body: pwInput.value
+                });
+                if (resp.ok) {
+                    pwInput.value = '';
+                    document.getElementById('auth-overlay').classList.add('hidden');
+                    connect();
+                } else {
+                    errEl.textContent = 'Invalid password or PIN.';
+                    errEl.classList.remove('hidden');
+                }
+            } catch (err) {
+                errEl.textContent = 'Connection error while authenticating.';
+                errEl.classList.remove('hidden');
+            }
+        }
+
+        async function checkAuthAndConnect() {
+            try {
+                const resp = await fetch('/api/auth/status');
+                if (resp.ok) {
+                    const st = await resp.json();
+                    if (st.authRequired && !st.authenticated) {
+                        document.getElementById('auth-overlay').classList.remove('hidden');
+                        document.getElementById('auth-password').focus();
+                        return;
+                    }
+                }
+            } catch (e) {
+                // Fall through and try WebSocket directly
+            }
+            connect();
         }
 
         // Rendering Loop
@@ -747,7 +965,7 @@
                     const diff = end - video.currentTime;
                     if (video.readyState < 2 && video.currentTime < start) {
                         video.currentTime = start;
-                    } else if (diff > 0.5) {
+                    } else if (diff > 1.5) {
                         video.currentTime = end - 0.1;
                     }
                 }
@@ -784,31 +1002,74 @@
         }
 
         let decoder = null;
+        let decoderConfigured = false;
+        let activeAvcCodec = null;
+        let serverBackend = "";
 
-        function initMediaSource(codec) {
-            console.log("Initializing Media Source with codec:", codec);
+        // Parse Annex-B SPS NAL (type 7) to extract exact avc1.PPCCLL codec string
+        // so WebCodecs accepts 1080p/4K and Baseline/Main/High profiles from x264 & h264_vaapi.
+        function parseH264CodecString(data) {
+            for (let i = 0; i + 6 < data.length; i++) {
+                let startLen = 0;
+                if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) {
+                    startLen = 3;
+                } else if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 1) {
+                    startLen = 4;
+                }
+                if (startLen > 0) {
+                    const nalIdx = i + startLen;
+                    const nalType = data[nalIdx] & 0x1F;
+                    if (nalType === 7 && nalIdx + 3 < data.length) {
+                        const hex = (b) => b.toString(16).toUpperCase().padStart(2, '0');
+                        return `avc1.${hex(data[nalIdx + 1])}${hex(data[nalIdx + 2])}${hex(data[nalIdx + 3])}`;
+                    }
+                    i = nalIdx;
+                }
+            }
+            return "avc1.42E02A"; // Constrained Baseline Level 4.2 fallback
+        }
+
+        function webCodecsStringFor(codec) {
+            if (codec === "vp8") return "vp8";
+            if (codec === "vp9") return "vp09.00.41.08";
+            if (codec === "av1") return "av01.0.08M.08";
+            if (codec === "hevc") return "hev1.1.6.L120.90";
+            return null;
+        }
+
+        function initMediaSource(codec, backend) {
+            console.log("Initializing Media Source with codec:", codec, "backend:", backend);
 
             serverCodec = codec;
-            elCodec.textContent = codec.toUpperCase();
+            serverBackend = backend || "";
+            elCodec.textContent = serverBackend
+                ? `${codec.toUpperCase()} · ${serverBackend}`
+                : codec.toUpperCase();
 
-            // cleanup
+            // Sync dropdown without triggering a redundant codec change event
+            const codecSel = document.getElementById('opt-codec');
+            if (codecSel && codecSel.value !== codec) {
+                codecSel.value = codec;
+            }
+
+            // Cleanup previous decoder / MSE
             if (decoder) {
-                decoder.close();
+                try { decoder.close(); } catch (e) { }
                 decoder = null;
             }
+            decoderConfigured = false;
+            activeAvcCodec = null;
+
             if (sourceBuffer) {
                 try { mediaSource.removeSourceBuffer(sourceBuffer); } catch (e) { }
                 sourceBuffer = null;
             }
             queue = [];
 
-            if (codec === "h264") {
-                // WebCodecs Mode
-                if (!("VideoDecoder" in window)) {
-                    alert("H.264 requires a browser with WebCodecs support.");
-                    return;
-                }
+            const useWebCodecs = ("VideoDecoder" in window) &&
+                (codec === "h264" || codec === "vp8" || codec === "vp9" || codec === "av1" || codec === "hevc");
 
+            if (useWebCodecs) {
                 canvas.width = window.width;
                 canvas.height = window.height;
 
@@ -820,13 +1081,30 @@
                         }
                         frame.close();
                     },
-                    error: (e) => console.error("Decoder Error", e)
+                    error: (e) => {
+                        console.error("WebCodecs Decoder Error:", e);
+                        decoderConfigured = false;
+                    }
                 });
 
-                decoder.configure({
-                    codec: "avc1.42001E", // Baseline Profile Level 3.0
-                    optimizeForLatency: true
-                });
+                // For H.264, defer configure() to the first keyframe so we read the exact SPS profile/level
+                if (codec !== "h264") {
+                    const wcStr = webCodecsStringFor(codec);
+                    if (wcStr) {
+                        decoder.configure({
+                            codec: wcStr,
+                            codedWidth: window.width,
+                            codedHeight: window.height,
+                            optimizeForLatency: true
+                        });
+                        decoderConfigured = true;
+                    }
+                }
+                return;
+            }
+
+            if (codec === "h264" || codec === "av1" || codec === "hevc") {
+                elLoadingText.textContent = `${codec.toUpperCase()} requires a browser with WebCodecs support.`;
                 return;
             }
 
@@ -836,9 +1114,6 @@
             queue = [];
 
             // Full Reset Strategy to avoid QuotaExceededError and InvalidStateError
-            // removeSourceBuffer is unreliable for swapping codecs on the fly without
-            // potentially hitting implementation limits or race conditions.
-
             if (mediaSource) {
                 try {
                     if (mediaSource.readyState === 'open') {
@@ -846,7 +1121,6 @@
                     }
                 } catch (e) {
                 }
-                // No need to manually removeSourceBuffer if we are discarding mediaSource
             }
 
             // Recreate MediaSource
@@ -932,7 +1206,17 @@
                     if (config.type === "init") {
                         window.width = config.width;
                         window.height = config.height;
-                        initMediaSource(config.codec || "vp8");
+                        frameCount = 0;
+                        startTime = 0;
+                        lastTimecode = -1;
+                        // In Mode-B KMS zero-readback capture, the hardware DRM cursor is not
+                        // baked into the video stream, so keep the local browser cursor visible.
+                        if (config.kmsCapture) {
+                            canvas.classList.remove('cursor-none');
+                        } else {
+                            canvas.classList.add('cursor-none');
+                        }
+                        initMediaSource(config.codec || "h264", config.backend || "");
                     }
                 } else {
                     const raw = new Uint8Array(e.data);
@@ -950,9 +1234,26 @@
                     const packet = raw.subarray(1, raw.length - 4);
                     const isKey = (flags & 0x01) !== 0;
 
-                    // H.264 WebCodecs Path
+                    // WebCodecs Low-Latency Path (H.264 / VP8 / VP9 / AV1 / HEVC)
                     if (decoder) {
-                        if (frameCount === 0 && !isKey) return; // Wait for key
+                        if (frameCount === 0 && !isKey) return; // Wait for keyframe
+
+                        if (serverCodec === "h264" && isKey) {
+                            const avcStr = parseH264CodecString(packet);
+                            if (!decoderConfigured || avcStr !== activeAvcCodec) {
+                                console.log("Configuring H.264 WebCodecs:", avcStr);
+                                decoder.configure({
+                                    codec: avcStr,
+                                    codedWidth: window.width,
+                                    codedHeight: window.height,
+                                    optimizeForLatency: true
+                                });
+                                activeAvcCodec = avcStr;
+                                decoderConfigured = true;
+                            }
+                        }
+                        if (!decoderConfigured) return;
+
                         frameCount++;
                         if (startTime === 0) startTime = Date.now();
                         let timecode = Math.floor(Date.now() - startTime);
@@ -1119,31 +1420,42 @@
             canvas.addEventListener('contextmenu', e => e.preventDefault());
 
             // Keyboard
-            window.addEventListener('keydown', (e) => {
-                // Prevent Tab from changing focus
-                if (e.key === 'Tab') {
-                    e.preventDefault();
-                }
-
-                if (e.key === 'f' || e.key === 'F') { // Only if not typing in inputs (none yet)
-                    // But sidebar might grab focus?
-                    // No inputs in sidebar yet.
-                }
-
-                // if (e.repeat) return; // Removed to allow key repeat
-
-                const charCode = e.key.length === 1 ? e.key.charCodeAt(0) : 0;
+            const getModifiers = (e) => {
                 let modifiers = 0;
                 if (e.shiftKey) modifiers |= 0x0001; // B_SHIFT_KEY
                 if (e.ctrlKey) modifiers |= 0x0004;  // B_CONTROL_KEY
                 if (e.altKey) modifiers |= 0x0002;   // B_COMMAND_KEY (Alt)
                 if (e.metaKey) modifiers |= 0x0002;  // B_COMMAND_KEY (Mac Command)
-                sendEvent({ key: { keyCode: 0, down: true, modifiers: modifiers, keyUtf32: charCode, keyString: e.code } });
+                return modifiers;
+            };
+
+            const isTypingInUI = () => {
+                const el = document.activeElement;
+                if (!el) return false;
+                const tag = el.tagName;
+                return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
+            };
+
+            window.addEventListener('keydown', (e) => {
+                if (isTypingInUI()) return;
+                if (!ws || ws.readyState !== WebSocket.OPEN) return;
+
+                // Prevent browser shortcuts from hijacking remote desktop input
+                if (e.key === 'Tab' || e.key === 'Backspace' || e.key === ' ' || e.key === 'Escape' ||
+                    e.key.startsWith('Arrow') || /^F([1-9]|1[0-2])$/.test(e.key) ||
+                    e.ctrlKey || e.altKey || e.metaKey) {
+                    e.preventDefault();
+                }
+
+                const charCode = e.key.length === 1 ? e.key.charCodeAt(0) : 0;
+                sendEvent({ key: { keyCode: 0, down: true, modifiers: getModifiers(e), keyUtf32: charCode, keyString: e.code } });
             });
 
             window.addEventListener('keyup', (e) => {
+                if (isTypingInUI()) return;
+                if (!ws || ws.readyState !== WebSocket.OPEN) return;
                 const charCode = e.key.length === 1 ? e.key.charCodeAt(0) : 0;
-                sendEvent({ key: { keyCode: 0, down: false, modifiers: 0, keyUtf32: charCode, keyString: e.code } });
+                sendEvent({ key: { keyCode: 0, down: false, modifiers: getModifiers(e), keyUtf32: charCode, keyString: e.code } });
             });
 
             // Scroll / Wheel
@@ -1175,7 +1487,7 @@
 
         loadProto().then(() => {
             loadSettings();
-            connect();
+            checkAuthAndConnect();
         }).catch(err => {
             console.error("Failed to load Proto:", err);
             elLoadingText.textContent = "Failed to load dependencies.";

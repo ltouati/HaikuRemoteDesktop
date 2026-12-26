@@ -8,6 +8,7 @@
 #include <InterfaceDefs.h>
 #include <Screen.h>
 #include <DirectWindow.h>
+#include <Bitmap.h>
 #include <Locker.h>
 #include <View.h>
 
@@ -18,6 +19,7 @@ public:
     ~ScreenCapture();
 
     status_t Init();
+    void Stop();
 
     // DirectConnected hook
     virtual void DirectConnected(direct_buffer_info *info);
@@ -36,6 +38,10 @@ public:
 
 private:
     BLocker fLock;
+    BBitmap *fBitmap;
+    uint8 *fDirectBits;
+    uint32 fDirectRowBytes;
+    bool fUseDirect;
     uint8 *fScreenBits;
     uint32 fRowBytes;
     clipping_rect fBounds;

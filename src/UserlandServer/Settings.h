@@ -25,6 +25,14 @@ public:
 
     const char* SSLKeyPath() const { return fSSLKeyPath.String(); }
     void SetSSLKeyPath(const char* path) { fSSLKeyPath = path; }
+
+    // Access Password / PIN (stored as salted SHA-256 hex digest)
+    bool HasPassword() const { return fPasswordHash.Length() > 0; }
+    const char* PasswordHash() const { return fPasswordHash.String(); }
+    void SetPassword(const char* plaintext);
+    void ClearPassword() { fPasswordHash = ""; }
+    bool VerifyPassword(const char* plaintext) const;
+    static BString HashPassword(const char* plaintext);
     
     // New Methods for UI
     status_t GenerateCertificates();
@@ -35,6 +43,7 @@ private:
     uint16 fPort;
     BString fSSLCertPath;
     BString fSSLKeyPath;
+    BString fPasswordHash;
 };
 
 #endif // SETTINGS_H

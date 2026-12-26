@@ -60,7 +60,8 @@ KeyPacketHandler::_InitKeyMap() {
     // Common Keys
 
 
-    // F-Keys
+    // System / Function Keys
+    fKeyMap["Escape"] = {0x01, 0x1b};
     fKeyMap["F1"] = {0x02, 0};
     fKeyMap["F2"] = {0x03, 0};
     fKeyMap["F3"] = {0x04, 0};
@@ -73,6 +74,29 @@ KeyPacketHandler::_InitKeyMap() {
     fKeyMap["F10"] = {0x0B, 0};
     fKeyMap["F11"] = {0x0C, 0};
     fKeyMap["F12"] = {0x0D, 0};
+    fKeyMap["PrintScreen"] = {0x0E, 0x10};
+    fKeyMap["ScrollLock"] = {0x0F, 0};
+    fKeyMap["Pause"] = {0x10, 0};
+    fKeyMap["ContextMenu"] = {0x68, 0};
+
+    // Numpad
+    fKeyMap["NumLock"] = {0x22, 0};
+    fKeyMap["NumpadDivide"] = {0x23, '/'};
+    fKeyMap["NumpadMultiply"] = {0x24, '*'};
+    fKeyMap["NumpadSubtract"] = {0x25, '-'};
+    fKeyMap["Numpad7"] = {0x37, '7'};
+    fKeyMap["Numpad8"] = {0x38, '8'};
+    fKeyMap["Numpad9"] = {0x39, '9'};
+    fKeyMap["NumpadAdd"] = {0x3A, '+'};
+    fKeyMap["Numpad4"] = {0x48, '4'};
+    fKeyMap["Numpad5"] = {0x49, '5'};
+    fKeyMap["Numpad6"] = {0x4A, '6'};
+    fKeyMap["Numpad1"] = {0x58, '1'};
+    fKeyMap["Numpad2"] = {0x59, '2'};
+    fKeyMap["Numpad3"] = {0x5A, '3'};
+    fKeyMap["NumpadEnter"] = {0x5B, 0x0a};
+    fKeyMap["Numpad0"] = {0x64, '0'};
+    fKeyMap["NumpadDecimal"] = {0x65, '.'};
 
     // Modifiers
     // Modifiers

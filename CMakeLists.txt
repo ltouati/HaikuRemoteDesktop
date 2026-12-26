@@ -6,7 +6,7 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/dist)
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/dist)
 
 # Centralized Version
-set(APP_VERSION "1.0.3-1")
+set(APP_VERSION "1.0.4-1")
 
 # Configure PackageInfo
 configure_file(PackageInfo.in PackageInfo @ONLY)
@@ -46,6 +46,7 @@ add_custom_target(package_haiku
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/src/UserlandServer/index.html ${STAGING_DIR}/apps/HaikuRemoteDesktop/index.html
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/src/UserlandServer/messages.js ${STAGING_DIR}/apps/HaikuRemoteDesktop/messages.js
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/src/UserlandServer/style.css ${STAGING_DIR}/apps/HaikuRemoteDesktop/style.css
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/src/UserlandServer/node_modules/protobufjs/dist/protobuf.min.js ${STAGING_DIR}/apps/HaikuRemoteDesktop/protobuf.min.js
 
     # 5. Copy License
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/LICENSE ${STAGING_DIR}/MIT

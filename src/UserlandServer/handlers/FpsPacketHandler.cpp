@@ -19,8 +19,8 @@ FpsPacketHandler::Handle(NetworkServer *server, NetworkServer::ClientState *clie
 
     printf("FPS Change Request: %d\n", fps);
 
-    BMessage *msg = new BMessage(MSG_CHANGE_FPS);
-    msg->AddInt32("fps", fps);
+    BMessage msg(MSG_CHANGE_FPS);
+    msg.AddInt32("fps", fps);
 
-    server->SendMessageToTarget(msg);
+    server->SendMessageToTarget(&msg);
 }

@@ -25,6 +25,8 @@ private:
     Settings* fSettings;
     BTextControl* fPortInput;
     BCheckBox* fStartOnBoot;
+    BCheckBox* fRequireAuth;
+    BTextControl* fPasswordInput;
     BTextView* fCertView;
     BTextView* fKeyView;
     BButton* fApplyButton;

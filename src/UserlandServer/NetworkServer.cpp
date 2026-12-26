@@ -7,19 +7,25 @@
 #include "messages.pb.h"
 #include "handlers/PacketHandlerFactory.h"
 #include "ScreenCapture.h"
+#include "Settings.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
-#include <fcntl.h>
 #include <fcntl.h>
 #include <errno.h>
 #include <netinet/tcp.h>
 #include <Path.h>
 #include <File.h>
+#include <Directory.h>
+#include <FindDirectory.h>
+#include <Notification.h>
 #include <Application.h>
 #include <Roster.h>
 #include <Entry.h>
 #include <Clipboard.h>
-#define BUFFER_SIZE 4096
+#include <openssl/rand.h>
+#include <openssl/crypto.h>
+#define BUFFER_SIZE 16384
 
 NetworkServer::NetworkServer(port_id inputPort)
     : fServerSocket(-1),
@@ -34,6 +40,8 @@ NetworkServer::NetworkServer(port_id inputPort)
       fLastY(0),
       fLastCursorTime(0),
       fScreenCapture(nullptr) {
+    fWakePipe[0] = -1;
+    fWakePipe[1] = -1;
     SSL_library_init();
     OpenSSL_add_all_algorithms();
     SSL_load_error_strings();
@@ -55,6 +63,14 @@ NetworkServer::SetTarget(BMessenger target) {
 void
 NetworkServer::SetScreenCapture(ScreenCapture *screenCapture) {
     fScreenCapture = screenCapture;
+}
+
+void
+NetworkServer::SetPasswordHash(const char *hash) {
+    fLock.Lock();
+    fPasswordHash = (hash && hash[0] != '\0') ? hash : "";
+    fValidTokens.clear();
+    fLock.Unlock();
 }
 
 void
@@ -127,11 +143,35 @@ NetworkServer::Start(uint16 port, const char* certPath, const char* keyPath) {
 
     if (listen(fServerSocket, 5) < 0) {
         close(fServerSocket);
+        fServerSocket = -1;
         return B_ERROR;
+    }
+
+    if (pipe(fWakePipe) == 0) {
+        for (int i = 0; i < 2; i++) {
+            int pflags = fcntl(fWakePipe[i], F_GETFL, 0);
+            if (pflags >= 0) fcntl(fWakePipe[i], F_SETFL, pflags | O_NONBLOCK);
+        }
     }
 
     fRunning = true;
     return B_OK;
+}
+
+void
+NetworkServer::RequestStop() {
+    fRunning = false;
+    _WakeSelect();
+}
+
+void
+NetworkServer::_WakeSelect() {
+    int fd = __atomic_load_n(&fWakePipe[1], __ATOMIC_ACQUIRE);
+    if (fd >= 0) {
+        uint8 b = 1;
+        ssize_t ignore = write(fd, &b, 1);
+        (void)ignore;
+    }
 }
 
 void
@@ -142,6 +182,10 @@ NetworkServer::Stop() {
         close(fServerSocket);
         fServerSocket = -1;
     }
+    int wakeRead = __atomic_exchange_n(&fWakePipe[0], -1, __ATOMIC_ACQ_REL);
+    int wakeWrite = __atomic_exchange_n(&fWakePipe[1], -1, __ATOMIC_ACQ_REL);
+    if (wakeRead >= 0) close(wakeRead);
+    if (wakeWrite >= 0) close(wakeWrite);
 
     for (int32 i = 0; i < fClients.CountItems(); i++) {
         ClientState *client = (ClientState *) fClients.ItemAt(i);
@@ -155,56 +199,144 @@ NetworkServer::Stop() {
 }
 
 void
-NetworkServer::Broadcast(const struct iovec *vec, int count) {
-    if (fClients.CountItems() == 0) return;
+NetworkServer::_RemoveClientLocked(int32 index) {
+    ClientState *client = (ClientState *) fClients.RemoveItem(index);
+    if (!client) return;
 
-    fLock.Lock();
-    for (int32 i = 0; i < fClients.CountItems(); i++) {
-        ClientState *client = (ClientState *) fClients.ItemAt(i);
-        if (client->isWebSocket && client->sslAccepted) {
-            // We need to flatten the iovec because SSL_write doesn't support scatter/gather directly
-            // (Unless we use BIOs, but that's complex. Flat buffer copy is easier for now)
-            // Calculate Total Size
-            size_t totalLen = 0;
-            for (int k = 0; k < count; k++) totalLen += vec[k].iov_len;
+    if (client->ssl) SSL_free(client->ssl);
+    if (client->socket >= 0) close(client->socket);
 
-            uint8 *flatBuf = new uint8[totalLen];
-            size_t offset = 0;
-            for (int k = 0; k < count; k++) {
-                memcpy(flatBuf + offset, vec[k].iov_base, vec[k].iov_len);
-                offset += vec[k].iov_len;
-            }
-
-            size_t sentTotal = 0;
-            while (sentTotal < totalLen) {
-                int written = SSL_write(client->ssl, flatBuf + sentTotal, totalLen - sentTotal);
-                if (written <= 0) {
-                    int err = SSL_get_error(client->ssl, written);
-                    if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
-                        // Blocking here is bad, but for simplicity we snooze
-                        snooze(100);
-                        continue;
-                    }
-                    // Error
-                    break;
-                }
-                sentTotal += written;
-            }
-
-            delete[] flatBuf;
+    if (client->isWebSocket) {
+        if (fWebSocketClientCount > 0)
+            fWebSocketClientCount--;
+        if (fWebSocketClientCount == 0 && fTarget.IsValid()) {
+            fTarget.SendMessage(MSG_NO_CLIENTS);
         }
     }
-    fLock.Unlock();
+    delete client;
 }
 
 void
-NetworkServer::Broadcast(const void *header, size_t headerLen, const void *data, size_t dataLen) {
+NetworkServer::_EnqueueClientLocked(ClientState *client,
+                                    const std::shared_ptr<std::vector<uint8>> &frameData,
+                                    bool critical) {
+    if (!client || client->closing || !frameData || frameData->empty())
+        return;
+
+    static constexpr size_t kMaxDeltaPending = 4;
+    static constexpr size_t kMaxTotalPending = 16;
+
+    if (!critical) {
+        // Drop stale delta frames for slow clients rather than building latency
+        if (client->sendQueue.size() >= kMaxDeltaPending)
+            return;
+    } else if (client->sendQueue.size() >= 2) {
+        // Evict unstarted non-critical delta frames so fresh keyframes / control
+        // messages jump ahead without corrupting an in-flight partial TLS write.
+        for (auto it = client->sendQueue.begin(); it != client->sendQueue.end(); ) {
+            if (!it->critical && it->offset == 0) {
+                it = client->sendQueue.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    if (client->sendQueue.size() >= kMaxTotalPending) {
+        printf("Broadcast: client %d send queue overflow, marking stalled\n", client->socket);
+        client->closing = true;
+        return;
+    }
+
+    if (client->sendQueue.empty()) {
+        client->lastWriteProgress = system_time();
+    }
+
+    OutgoingFrame frame;
+    frame.data = frameData;
+    frame.offset = 0;
+    frame.critical = critical;
+    client->sendQueue.push_back(std::move(frame));
+}
+
+bool
+NetworkServer::_FlushClientLocked(ClientState *client) {
+    if (!client || !client->ssl || !client->sslAccepted)
+        return true;
+
+    while (!client->sendQueue.empty()) {
+        OutgoingFrame &front = client->sendQueue.front();
+        size_t remaining = front.data->size() - front.offset;
+        if (remaining == 0) {
+            client->sendQueue.pop_front();
+            continue;
+        }
+
+        int written = SSL_write(client->ssl, front.data->data() + front.offset, (int)remaining);
+        if (written > 0) {
+            front.offset += (size_t)written;
+            client->lastWriteProgress = system_time();
+            if (front.offset >= front.data->size()) {
+                client->sendQueue.pop_front();
+            }
+            continue;
+        }
+
+        int err = SSL_get_error(client->ssl, written);
+        if (err == SSL_ERROR_WANT_WRITE || err == SSL_ERROR_WANT_READ) {
+            if (system_time() - client->lastWriteProgress > 3000000) {
+                printf("Broadcast: disconnecting stalled client %d\n", client->socket);
+                return false;
+            }
+            return true; // Retry on next select() write readiness
+        }
+
+        return false; // Hard socket / TLS error
+    }
+    return true;
+}
+
+void
+NetworkServer::Broadcast(const struct iovec *vec, int count, bool critical) {
+    size_t totalLen = 0;
+    for (int k = 0; k < count; k++) totalLen += vec[k].iov_len;
+    if (totalLen == 0) return;
+
+    auto frameData = std::make_shared<std::vector<uint8>>(totalLen);
+    size_t offset = 0;
+    for (int k = 0; k < count; k++) {
+        if (vec[k].iov_len > 0) {
+            memcpy(frameData->data() + offset, vec[k].iov_base, vec[k].iov_len);
+            offset += vec[k].iov_len;
+        }
+    }
+
+    bool enqueuedAny = false;
+    fLock.Lock();
+    if (fRunning && fWebSocketClientCount > 0 && fClients.CountItems() > 0) {
+        for (int32 i = 0; i < fClients.CountItems(); i++) {
+            ClientState *client = (ClientState *) fClients.ItemAt(i);
+            if (!client->isWebSocket || !client->sslAccepted || client->closing)
+                continue;
+            _EnqueueClientLocked(client, frameData, critical);
+            enqueuedAny = true;
+        }
+    }
+    fLock.Unlock();
+
+    if (enqueuedAny) {
+        _WakeSelect();
+    }
+}
+
+void
+NetworkServer::Broadcast(const void *header, size_t headerLen, const void *data, size_t dataLen, bool critical) {
     struct iovec vec[2];
     vec[0].iov_base = (void *) header;
     vec[0].iov_len = headerLen;
     vec[1].iov_base = (void *) data;
     vec[1].iov_len = dataLen;
-    Broadcast(vec, 2);
+    Broadcast(vec, 2, critical);
 }
 
 void
@@ -212,18 +344,36 @@ NetworkServer::ProcessEvents() {
     if (!fRunning) return;
 
     fLock.Lock(); // Protect fClients
+    if (!fRunning || fServerSocket < 0) {
+        fLock.Unlock();
+        return;
+    }
 
-    _CheckClipboard();
+    if (fWebSocketClientCount > 0)
+        _CheckClipboard();
 
     fd_set readSet;
+    fd_set writeSet;
     FD_ZERO(&readSet);
-    FD_SET(fServerSocket, &readSet);
+    FD_ZERO(&writeSet);
+    int serverSocket = fServerSocket;
+    int wakeFd = fWakePipe[0];
+    FD_SET(serverSocket, &readSet);
 
-    int maxFd = fServerSocket;
+    int maxFd = serverSocket;
+    if (wakeFd >= 0) {
+        FD_SET(wakeFd, &readSet);
+        if (wakeFd > maxFd) maxFd = wakeFd;
+    }
 
+    bool anyWrite = false;
     for (int32 i = 0; i < fClients.CountItems(); i++) {
         ClientState *client = (ClientState *) fClients.ItemAt(i);
         FD_SET(client->socket, &readSet);
+        if (!client->sslAccepted || !client->sendQueue.empty()) {
+            FD_SET(client->socket, &writeSet);
+            anyWrite = true;
+        }
         if (client->socket > maxFd) maxFd = client->socket;
     }
 
@@ -231,94 +381,143 @@ NetworkServer::ProcessEvents() {
 
     struct timeval tv;
     tv.tv_sec = 0;
-    tv.tv_usec = 10000; // 10ms timeout
+    tv.tv_usec = 50000; // 50ms timeout
 
-    if (select(maxFd + 1, &readSet, nullptr, nullptr, &tv) > 0) {
-        if (FD_ISSET(fServerSocket, &readSet)) {
-            _HandleNewConnection(); // Should Lock internally or here? _HandleNewConnection modifies fClients.
+    if (select(maxFd + 1, &readSet, anyWrite ? &writeSet : nullptr, nullptr, &tv) > 0 && fRunning) {
+        if (wakeFd >= 0 && FD_ISSET(wakeFd, &readSet)) {
+            uint8 drain[64];
+            while (read(wakeFd, drain, sizeof(drain)) > 0) {}
+        }
+
+        if (FD_ISSET(serverSocket, &readSet)) {
+            _HandleNewConnection();
         }
 
         fLock.Lock(); // Lock again to iterate/modify clients
         for (int32 i = fClients.CountItems() - 1; i >= 0; i--) {
             ClientState *client = (ClientState *) fClients.ItemAt(i);
 
+            if (client->closing) {
+                _RemoveClientLocked(i);
+                continue;
+            }
+
             // Handle SSL Handshake
             if (!client->sslAccepted) {
-                int ret = SSL_accept(client->ssl);
-                if (ret <= 0) {
-                    int err = SSL_get_error(client->ssl, ret);
-                    if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
-                        // Need more data/write, keep socket open
+                if (FD_ISSET(client->socket, &readSet) || (anyWrite && FD_ISSET(client->socket, &writeSet))) {
+                    int ret = SSL_accept(client->ssl);
+                    if (ret <= 0) {
+                        int err = SSL_get_error(client->ssl, ret);
+                        if (err != SSL_ERROR_WANT_READ && err != SSL_ERROR_WANT_WRITE) {
+                            printf("SSL Handshake failed: %d\n", err);
+                            ERR_print_errors_fp(stdout);
+                            _RemoveClientLocked(i);
+                        }
                     } else {
-                        printf("SSL Handshake failed: %d\n", err);
-                        ERR_print_errors_fp(stdout);
-                        SSL_free(client->ssl);
-                        close(client->socket);
-                        fClients.RemoveItem(i);
-                        delete client;
+                        printf("SSL Handshake Success: %d\n", client->socket);
+                        client->sslAccepted = true;
                     }
-                } else {
-                    printf("SSL Handshake Success: %d\n", client->socket);
-                    client->sslAccepted = true;
                 }
                 continue; // Retry next loop
             }
 
+            // Drain non-blocking outgoing frames
+            if (!client->sendQueue.empty()) {
+                if (!_FlushClientLocked(client)) {
+                    _RemoveClientLocked(i);
+                    continue;
+                }
+            }
+
             if (FD_ISSET(client->socket, &readSet)) {
-                // Reading from client (SSL)
-                char buffer[BUFFER_SIZE];
-                int bytesRead = SSL_read(client->ssl, buffer, BUFFER_SIZE - 1);
+                // Drain available decrypted TLS records (bounded per tick to avoid starving other clients)
+                bool clientRemoved = false;
+                for (int reads = 0; reads < 32 && !clientRemoved; reads++) {
+                    char buffer[BUFFER_SIZE];
+                    int bytesRead = SSL_read(client->ssl, buffer, BUFFER_SIZE - 1);
 
-                if (bytesRead <= 0) {
-                    int err = SSL_get_error(client->ssl, bytesRead);
-                    if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
-                        // Needs more, continue
-                        continue;
-                    }
-
-                    // Disconnect
-                    SSL_free(client->ssl);
-                    close(client->socket);
-
-                    if (client->isWebSocket) {
-                        fWebSocketClientCount--;
-                        if (fWebSocketClientCount == 0 && fTarget.IsValid()) {
-                            fTarget.SendMessage(MSG_NO_CLIENTS);
+                    if (bytesRead <= 0) {
+                        int err = SSL_get_error(client->ssl, bytesRead);
+                        if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
+                            break;
                         }
+                        _RemoveClientLocked(i);
+                        clientRemoved = true;
+                        break;
                     }
 
-                    fClients.RemoveItem(i);
-                    delete client;
-                } else {
-                    // Success
                     buffer[bytesRead] = 0;
-                    // client->buffer.Append(buffer, bytesRead);
                     client->buffer.insert(client->buffer.end(), (uint8 *) buffer, (uint8 *) buffer + bytesRead);
 
                     bool closeConn = false;
                     if (!client->isWebSocket) {
                         // Wait for full HTTP header (\r\n\r\n = 0x0D 0x0A 0x0D 0x0A)
-                        bool headerFound = false;
+                        size_t headerEnd = 0;
                         if (client->buffer.size() >= 4) {
                             for (size_t k = 0; k <= client->buffer.size() - 4; k++) {
                                 if (client->buffer[k] == 0x0D && client->buffer[k + 1] == 0x0A &&
                                     client->buffer[k + 2] == 0x0D && client->buffer[k + 3] == 0x0A) {
-                                    headerFound = true;
+                                    headerEnd = k + 4;
                                     break;
                                 }
                             }
                         }
 
-                        if (headerFound) {
-                            closeConn = _ParseHTTP(client, (const char *) client->buffer.data(), client->buffer.size());
-
-                            if (!closeConn) {
-                                client->buffer.clear();
+                        if (headerEnd > 0) {
+                            BString hdrStr((const char *) client->buffer.data(), (int32) headerEnd);
+                            BString lowerHdr = hdrStr;
+                            lowerHdr.ToLower();
+                            size_t contentLength = 0;
+                            int32 clPos = lowerHdr.FindFirst("\ncontent-length:");
+                            if (clPos != B_ERROR) {
+                                contentLength = (size_t) strtoull(lowerHdr.String() + clPos + 16, nullptr, 10);
                             }
+
+                            bool isUploadReq = lowerHdr.StartsWith("post /api/upload");
+                            static constexpr size_t kMaxUploadBytes = 64U * 1024U * 1024U;
+                            static constexpr size_t kMaxSmallBodyBytes = 4096U;
+                            size_t maxAllowed = isUploadReq ? kMaxUploadBytes : kMaxSmallBodyBytes;
+
+                            // Reject unauthenticated uploads BEFORE buffering body into RAM
+                            if (isUploadReq && fPasswordHash.Length() > 0) {
+                                BString cookieHdr;
+                                int32 ckPos = lowerHdr.FindFirst("\ncookie:");
+                                if (ckPos != B_ERROR) {
+                                    int32 lineStart = ckPos + 8;
+                                    int32 lineEnd = hdrStr.FindFirst('\n', lineStart);
+                                    if (lineEnd == B_ERROR) lineEnd = hdrStr.Length();
+                                    hdrStr.CopyInto(cookieHdr, lineStart, lineEnd - lineStart);
+                                    cookieHdr.RemoveAll("\r");
+                                    cookieHdr.Trim();
+                                }
+                                if (!_IsAuthenticated(cookieHdr)) {
+                                    const char *errBody = "{\"ok\":false,\"error\":\"Unauthorized\"}";
+                                    _SendHttpResponse(client, 401, "Unauthorized", "application/json",
+                                                      errBody, strlen(errBody));
+                                    closeConn = true;
+                                }
+                            }
+
+                            if (!closeConn && contentLength > maxAllowed) {
+                                const char *errBody = "{\"ok\":false,\"error\":\"Payload too large\"}";
+                                _SendHttpResponse(client, 413, "Payload Too Large", "application/json",
+                                                  errBody, strlen(errBody));
+                                closeConn = true;
+                            } else if (!closeConn && client->buffer.size() >= headerEnd + contentLength) {
+                                const uint8 *bodyPtr = contentLength > 0
+                                    ? (client->buffer.data() + headerEnd) : nullptr;
+                                closeConn = _ParseHTTP(client, (const char *) client->buffer.data(),
+                                                       headerEnd, bodyPtr, contentLength);
+                                if (!closeConn) {
+                                    client->buffer.clear();
+                                }
+                            }
+                        } else if (client->buffer.size() > 65536) {
+                            closeConn = true; // Oversized HTTP header
                         }
                     } else {
                         // WS Data Parse
-                        while (true) {
+                        while (!client->closing) {
                             size_t consumed = _ParseWebSocketFrame(client);
                             if (consumed == 0) break; // Need more data
                             if (consumed <= client->buffer.size()) {
@@ -326,14 +525,19 @@ NetworkServer::ProcessEvents() {
                             }
                             if (client->buffer.empty()) break;
                         }
+                        if (client->closing)
+                            closeConn = true;
                     }
 
                     if (closeConn) {
                         SSL_shutdown(client->ssl);
-                        SSL_free(client->ssl);
-                        close(client->socket);
-                        fClients.RemoveItem(i);
-                        delete client;
+                        _RemoveClientLocked(i);
+                        clientRemoved = true;
+                        break;
+                    }
+
+                    if (SSL_pending(client->ssl) <= 0) {
+                        break;
                     }
                 }
             }
@@ -360,6 +564,8 @@ NetworkServer::_HandleNewConnection() {
         ClientState *client = new ClientState();
         client->socket = clientSocket;
         client->isWebSocket = false;
+        client->closing = false;
+        client->lastWriteProgress = system_time();
 
         // Create SSL
         client->ssl = SSL_new(fSSLContext);
@@ -373,21 +579,355 @@ NetworkServer::_HandleNewConnection() {
     }
 }
 
+namespace {
+
+static int
+HexDigit(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+static BString
+UrlDecode(const BString &in) {
+    BString out;
+    const char *s = in.String();
+    int32 len = in.Length();
+    for (int32 i = 0; i < len; i++) {
+        if (s[i] == '%' && i + 2 < len) {
+            int hi = HexDigit(s[i + 1]);
+            int lo = HexDigit(s[i + 2]);
+            if (hi >= 0 && lo >= 0) {
+                char ch = (char) ((hi << 4) | lo);
+                if (ch != '\0') out << ch;
+                i += 2;
+                continue;
+            }
+        } else if (s[i] == '+') {
+            out << ' ';
+            continue;
+        }
+        out << s[i];
+    }
+    return out;
+}
+
+static BString
+ExtractQueryParam(const BString &query, const char *key) {
+    BString target;
+    target << key << "=";
+    int32 pos = 0;
+    while (pos < query.Length()) {
+        int32 amp = query.FindFirst('&', pos);
+        int32 end = (amp == B_ERROR) ? query.Length() : amp;
+        BString pair;
+        query.CopyInto(pair, pos, end - pos);
+        if (pair.StartsWith(target)) {
+            BString val;
+            pair.CopyInto(val, target.Length(), pair.Length() - target.Length());
+            return UrlDecode(val);
+        }
+        if (amp == B_ERROR) break;
+        pos = amp + 1;
+    }
+    return "";
+}
+
+static BString
+SanitizeFilename(const BString &raw) {
+    BString out;
+    const char *s = raw.String();
+    int32 len = raw.Length();
+    for (int32 i = 0; i < len; i++) {
+        unsigned char c = (unsigned char) s[i];
+        if (c < 0x20 || c == '/' || c == '\\' || c == 0x7F)
+            continue;
+        out << (char) c;
+    }
+    while (out.StartsWith(".")) out.Remove(0, 1);
+    out.Trim();
+    if (out.Length() > 200) out.Truncate(200);
+    return out;
+}
+
+static BString
+JsonEscape(const char *s) {
+    BString out;
+    if (!s) return out;
+    for (const char *p = s; *p; p++) {
+        switch (*p) {
+            case '"':  out << "\\\""; break;
+            case '\\': out << "\\\\"; break;
+            case '\n': out << "\\n";  break;
+            case '\r': out << "\\r";  break;
+            case '\t': out << "\\t";  break;
+            default:
+                if ((unsigned char)*p >= 0x20) out << *p;
+                break;
+        }
+    }
+    return out;
+}
+
+} // namespace
+
 bool
-NetworkServer::_ParseHTTP(ClientState *client, const char *data, ssize_t len) {
-    int clientSocket = client->socket;
-    // ... logic uses client->ssl for writes ... (Need to refactor inside)
-    BString request(data);
-    printf("HTTP Request (Length %ld):\n%s\n", len, request.String());
+NetworkServer::_IsAuthenticated(const BString &cookieHeader) const {
+    if (fPasswordHash.Length() == 0) return true;
+    if (cookieHeader.Length() == 0) return false;
+
+    int32 pos = 0;
+    while (pos < cookieHeader.Length()) {
+        int32 semi = cookieHeader.FindFirst(';', pos);
+        int32 end = (semi == B_ERROR) ? cookieHeader.Length() : semi;
+        BString pair;
+        cookieHeader.CopyInto(pair, pos, end - pos);
+        pair.Trim();
+        if (pair.StartsWith("hrd_session=")) {
+            BString token;
+            pair.CopyInto(token, 12, pair.Length() - 12);
+            token.Trim();
+            if (token.Length() == 64) {
+                for (const auto &valid : fValidTokens) {
+                    if (valid.size() == (size_t) token.Length()
+                        && CRYPTO_memcmp(valid.data(), token.String(), valid.size()) == 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+        if (semi == B_ERROR) break;
+        pos = semi + 1;
+    }
+    return false;
+}
+
+BString
+NetworkServer::_CreateSessionToken() {
+    unsigned char raw[32];
+    if (RAND_bytes(raw, sizeof(raw)) != 1) {
+        return "";
+    }
+    char hex[65];
+    for (int i = 0; i < 32; i++)
+        snprintf(hex + i * 2, 3, "%02x", raw[i]);
+    hex[64] = '\0';
+
+    std::string tok(hex);
+    fValidTokens.push_back(tok);
+    while (fValidTokens.size() > 16)
+        fValidTokens.pop_front();
+    return BString(hex);
+}
+
+void
+NetworkServer::_SendHttpResponse(ClientState *client, int statusCode, const char *statusText,
+                                 const char *contentType, const void *body, size_t bodyLen,
+                                 const char *extraHeaders) {
+    if (!client || !client->ssl) return;
+    BString header;
+    header << "HTTP/1.1 " << statusCode << " " << statusText << "\r\n"
+           << "Content-Type: " << contentType << "\r\n"
+           << "Cache-Control: no-cache\r\n"
+           << "Content-Length: " << (uint64) bodyLen << "\r\n";
+    if (extraHeaders && extraHeaders[0] != '\0')
+        header << extraHeaders;
+    header << "\r\n";
+
+    auto writeAll = [&](const uint8 *buf, size_t len) {
+        size_t sent = 0;
+        bigtime_t deadline = system_time() + 1000000;
+        while (sent < len) {
+            int n = SSL_write(client->ssl, buf + sent, (int) (len - sent));
+            if (n > 0) {
+                sent += (size_t) n;
+                continue;
+            }
+            int err = SSL_get_error(client->ssl, n);
+            if ((err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE)
+                && system_time() < deadline) {
+                snooze(500);
+                continue;
+            }
+            break;
+        }
+    };
+
+    writeAll((const uint8 *) header.String(), (size_t) header.Length());
+    if (body && bodyLen > 0) {
+        writeAll((const uint8 *) body, bodyLen);
+    }
+}
+
+bool
+NetworkServer::_HandleFileUpload(ClientState *client, const BString &query,
+                                 const uint8 *bodyData, size_t bodyLen) {
+    BString safeName = SanitizeFilename(ExtractQueryParam(query, "name"));
+    if (safeName.Length() == 0) {
+        const char *msg = "{\"ok\":false,\"error\":\"Invalid filename\"}";
+        _SendHttpResponse(client, 400, "Bad Request", "application/json", msg, strlen(msg));
+        return true;
+    }
+
+    BPath destPath;
+    if (find_directory(B_DESKTOP_DIRECTORY, &destPath) != B_OK) {
+        destPath.SetTo("/boot/home/Desktop");
+    }
+    create_directory(destPath.Path(), 0755);
+    destPath.Append(safeName.String());
+
+    BEntry existing(destPath.Path(), false);
+    if (existing.Exists() && existing.IsSymLink()) {
+        const char *msg = "{\"ok\":false,\"error\":\"Refusing to overwrite symlink\"}";
+        _SendHttpResponse(client, 403, "Forbidden", "application/json", msg, strlen(msg));
+        return true;
+    }
+
+    BFile outFile(destPath.Path(), B_WRITE_ONLY | B_CREATE_FILE | B_ERASE_FILE);
+    if (outFile.InitCheck() != B_OK) {
+        const char *msg = "{\"ok\":false,\"error\":\"Could not create file\"}";
+        _SendHttpResponse(client, 500, "Internal Server Error", "application/json", msg, strlen(msg));
+        return true;
+    }
+
+    if (bodyData && bodyLen > 0) {
+        ssize_t written = outFile.Write(bodyData, bodyLen);
+        if (written < 0 || (size_t) written != bodyLen) {
+            const char *msg = "{\"ok\":false,\"error\":\"Write failed\"}";
+            _SendHttpResponse(client, 500, "Internal Server Error", "application/json", msg, strlen(msg));
+            return true;
+        }
+    }
+
+    BNotification notif(B_INFORMATION_NOTIFICATION);
+    notif.SetTitle("Haiku Remote Desktop");
+    BString content;
+    content.SetToFormat("File received on Desktop:\n%s", safeName.String());
+    notif.SetContent(content);
+    notif.Send();
+
+    BString resp;
+    resp << "{\"ok\":true,\"name\":\"" << JsonEscape(safeName.String())
+         << "\",\"bytes\":" << (uint64) bodyLen << "}";
+    _SendHttpResponse(client, 200, "OK", "application/json", resp.String(), (size_t) resp.Length());
+    return true;
+}
+
+bool
+NetworkServer::_HandleFileList(ClientState *client) {
+    BPath deskPath;
+    if (find_directory(B_DESKTOP_DIRECTORY, &deskPath) != B_OK) {
+        deskPath.SetTo("/boot/home/Desktop");
+    }
+
+    BString json("[");
+    BDirectory dir(deskPath.Path());
+    if (dir.InitCheck() == B_OK) {
+        BEntry entry;
+        bool first = true;
+        int count = 0;
+        while (dir.GetNextEntry(&entry) == B_OK && count < 200) {
+            if (!entry.IsFile()) continue;
+            char name[B_FILE_NAME_LENGTH];
+            if (entry.GetName(name) != B_OK || name[0] == '.') continue;
+            off_t sz = 0;
+            entry.GetSize(&sz);
+            if (!first) json << ",";
+            json << "{\"name\":\"" << JsonEscape(name) << "\",\"size\":" << (int64) sz << "}";
+            first = false;
+            count++;
+        }
+    }
+    json << "]";
+    _SendHttpResponse(client, 200, "OK", "application/json", json.String(), (size_t) json.Length());
+    return true;
+}
+
+bool
+NetworkServer::_HandleFileDownload(ClientState *client, const BString &query) {
+    BString safeName = SanitizeFilename(ExtractQueryParam(query, "name"));
+    if (safeName.Length() == 0) {
+        const char *msg = "400 Bad Request";
+        _SendHttpResponse(client, 400, "Bad Request", "text/plain", msg, strlen(msg));
+        return true;
+    }
+
+    BPath filePath;
+    if (find_directory(B_DESKTOP_DIRECTORY, &filePath) != B_OK) {
+        filePath.SetTo("/boot/home/Desktop");
+    }
+    filePath.Append(safeName.String());
+
+    BEntry dlEntry(filePath.Path(), false);
+    if (!dlEntry.Exists() || dlEntry.IsSymLink() || !dlEntry.IsFile()) {
+        const char *msg = "404 Not Found";
+        _SendHttpResponse(client, 404, "Not Found", "text/plain", msg, strlen(msg));
+        return true;
+    }
+
+    BFile file(filePath.Path(), B_READ_ONLY);
+    if (file.InitCheck() != B_OK) {
+        const char *msg = "404 Not Found";
+        _SendHttpResponse(client, 404, "Not Found", "text/plain", msg, strlen(msg));
+        return true;
+    }
+
+    off_t size = 0;
+    file.GetSize(&size);
+
+    BString headerName = safeName;
+    headerName.RemoveAll("\"");
+    headerName.RemoveAll(";");
+
+    BString header;
+    header << "HTTP/1.1 200 OK\r\n"
+           << "Content-Type: application/octet-stream\r\n"
+           << "Content-Disposition: attachment; filename=\"" << headerName << "\"\r\n"
+           << "Cache-Control: no-cache\r\n"
+           << "Content-Length: " << (int64) size << "\r\n\r\n";
+
+    SSL_write(client->ssl, header.String(), header.Length());
+
+    uint8 buf[16384];
+    while (size > 0) {
+        ssize_t nread = file.Read(buf, sizeof(buf));
+        if (nread <= 0) break;
+        size_t sentTotal = 0;
+        bigtime_t deadline = system_time() + 2000000;
+        while (sentTotal < (size_t) nread) {
+            int sent = SSL_write(client->ssl, buf + sentTotal, (int) ((size_t) nread - sentTotal));
+            if (sent <= 0) {
+                int err = SSL_get_error(client->ssl, sent);
+                if ((err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE)
+                    && system_time() < deadline) {
+                    snooze(500);
+                    continue;
+                }
+                return true;
+            }
+            sentTotal += (size_t) sent;
+        }
+        size -= nread;
+    }
+    return true;
+}
+
+bool
+NetworkServer::_ParseHTTP(ClientState *client, const char *headerData, size_t headerLen,
+                          const uint8 *bodyData, size_t bodyLen) {
+    BString request(headerData, (int32) headerLen);
 
     // Split into lines
     int32 pos = 0;
     BString line;
     int32 lineEnd = request.FindFirst("\n", pos);
 
-    BString path;
+    BString method;
+    BString rawPath;
     bool isUpgrade = false;
     BString wsKey = "";
+    BString cookieHeader = "";
 
     int lineCount = 0;
     while (lineEnd != B_ERROR) {
@@ -395,16 +935,13 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *data, ssize_t len) {
         line.RemoveAll("\r"); // Remove CR
 
         if (lineCount == 0) {
-            // Request Line: GET /path HTTP/1.1
-            if (line.FindFirst("GET") == 0) {
-                int32 firstSpace = line.FindFirst(" ");
-                int32 secondSpace = line.FindFirst(" ", firstSpace + 1);
-                if (firstSpace != B_ERROR && secondSpace != B_ERROR) {
-                    line.CopyInto(path, firstSpace + 1, secondSpace - firstSpace - 1);
-                }
+            int32 firstSpace = line.FindFirst(" ");
+            int32 secondSpace = line.FindFirst(" ", firstSpace + 1);
+            if (firstSpace != B_ERROR && secondSpace != B_ERROR) {
+                line.CopyInto(method, 0, firstSpace);
+                line.CopyInto(rawPath, firstSpace + 1, secondSpace - firstSpace - 1);
             }
         } else {
-            // Headers
             BString lowerLine = line;
             lowerLine.ToLower();
 
@@ -413,11 +950,16 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *data, ssize_t len) {
                     isUpgrade = true;
                 }
             } else if (lowerLine.FindFirst("sec-websocket-key:") == 0) {
-                // Extract Value (Case Sensitive from original line)
                 int32 colonPos = line.FindFirst(":");
                 if (colonPos != B_ERROR) {
                     wsKey.SetTo(line.String() + colonPos + 1);
-                    wsKey.Trim(); // Remove surrounding spaces
+                    wsKey.Trim();
+                }
+            } else if (lowerLine.FindFirst("cookie:") == 0) {
+                int32 colonPos = line.FindFirst(":");
+                if (colonPos != B_ERROR) {
+                    cookieHeader.SetTo(line.String() + colonPos + 1);
+                    cookieHeader.Trim();
                 }
             }
         }
@@ -427,9 +969,93 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *data, ssize_t len) {
         lineCount++;
     }
 
-    printf("Parsed Path: '%s', Upgrade: %d, Key: '%s'\n", path.String(), isUpgrade, wsKey.String());
+    BString path = rawPath;
+    BString query;
+    int32 qPos = path.FindFirst("?");
+    if (qPos != B_ERROR) {
+        path.CopyInto(query, qPos + 1, path.Length() - qPos - 1);
+        path.Truncate(qPos);
+    }
+
+    // Auth status API (always accessible)
+    if (method == "GET" && path == "/api/auth/status") {
+        bool authReq = (fPasswordHash.Length() > 0);
+        bool authed = _IsAuthenticated(cookieHeader);
+        BString body;
+        body << "{\"authRequired\":" << (authReq ? "true" : "false")
+             << ",\"authenticated\":" << (authed ? "true" : "false") << "}";
+        _SendHttpResponse(client, 200, "OK", "application/json", body.String(), (size_t) body.Length());
+        return true;
+    }
+
+    // Auth login API
+    if (method == "POST" && path == "/api/auth") {
+        BString candidate;
+        if (bodyData && bodyLen > 0 && bodyLen <= 512) {
+            candidate.SetTo((const char *) bodyData, (int32) bodyLen);
+        }
+        bool ok = (fPasswordHash.Length() == 0);
+        if (!ok && candidate.Length() > 0) {
+            BString hashed = Settings::HashPassword(candidate.String());
+            if (hashed.Length() == fPasswordHash.Length()
+                && CRYPTO_memcmp(hashed.String(), fPasswordHash.String(), (size_t) fPasswordHash.Length()) == 0) {
+                ok = true;
+            }
+        }
+        if (ok) {
+            BString token = _CreateSessionToken();
+            if (token.Length() == 0) {
+                const char *resp = "{\"ok\":false,\"error\":\"Token generation failed\"}";
+                _SendHttpResponse(client, 500, "Internal Server Error", "application/json", resp, strlen(resp));
+                return true;
+            }
+            BString extra;
+            extra << "Set-Cookie: hrd_session=" << token
+                  << "; HttpOnly; Secure; SameSite=Strict; Path=/\r\n";
+            const char *resp = "{\"ok\":true}";
+            _SendHttpResponse(client, 200, "OK", "application/json", resp, strlen(resp), extra.String());
+        } else {
+            const char *resp = "{\"ok\":false,\"error\":\"Invalid password\"}";
+            _SendHttpResponse(client, 401, "Unauthorized", "application/json", resp, strlen(resp));
+        }
+        return true;
+    }
+
+    // Protected File Transfer APIs
+    if (path == "/api/upload" && method == "POST") {
+        if (!_IsAuthenticated(cookieHeader)) {
+            const char *resp = "{\"ok\":false,\"error\":\"Unauthorized\"}";
+            _SendHttpResponse(client, 401, "Unauthorized", "application/json", resp, strlen(resp));
+            return true;
+        }
+        return _HandleFileUpload(client, query, bodyData, bodyLen);
+    }
+
+    if (path == "/api/files" && method == "GET") {
+        if (!_IsAuthenticated(cookieHeader)) {
+            const char *resp = "{\"ok\":false,\"error\":\"Unauthorized\"}";
+            _SendHttpResponse(client, 401, "Unauthorized", "application/json", resp, strlen(resp));
+            return true;
+        }
+        return _HandleFileList(client);
+    }
+
+    if (path == "/api/download" && method == "GET") {
+        if (!_IsAuthenticated(cookieHeader)) {
+            const char *resp = "Unauthorized";
+            _SendHttpResponse(client, 401, "Unauthorized", "text/plain", resp, strlen(resp));
+            return true;
+        }
+        return _HandleFileDownload(client, query);
+    }
 
     if (isUpgrade && wsKey.Length() > 0) {
+        if (!_IsAuthenticated(cookieHeader)) {
+            const char *msg = "Unauthorized";
+            _SendHttpResponse(client, 401, "Unauthorized", "text/plain", msg, strlen(msg));
+            return true;
+        }
+
         printf("Performing WebSocket Handshake...\n");
         BString response = _MakeWebSocketResponse(wsKey.String());
 
@@ -442,15 +1068,13 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *data, ssize_t len) {
 
         // Send Welcome Message (Init Config) immediately
         if (fWelcomeMessage.Length() > 0) {
-            // Need to wrap in WS Frame?
-            // The fWelcomeMessage stored by SetWelcomeMessage is likely just the JSON string.
-            // Broadcast wraps it. We need to wrap it here too.
-
             uint8 headerBuf[16];
             size_t headerLen = NetworkUtils::MakeWebSocketHeader(fWelcomeMessage.Length(), headerBuf, 0x01); // Text
 
-            SSL_write(client->ssl, headerBuf, headerLen);
-            SSL_write(client->ssl, fWelcomeMessage.String(), fWelcomeMessage.Length());
+            auto welcome = std::make_shared<std::vector<uint8>>(headerLen + fWelcomeMessage.Length());
+            memcpy(welcome->data(), headerBuf, headerLen);
+            memcpy(welcome->data() + headerLen, fWelcomeMessage.String(), fWelcomeMessage.Length());
+            _EnqueueClientLocked(client, welcome, true);
         }
 
         if (fTarget.IsValid()) {
@@ -459,24 +1083,16 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *data, ssize_t len) {
         return false; // Keep open
     } else {
         // Static File Serving
-
-        // 1. Sanitize Path
-        // Remove Query Params
-        int32 qPos = path.FindFirst("?");
-        if (qPos != B_ERROR) path.Truncate(qPos);
-
         // Security: Prevent Directory Traversal
         if (path.FindFirst("..") != B_ERROR) {
-            const char *msg = "HTTP/1.1 404 Not Found\r\n\r\n404 Not Found";
-            SSL_write(client->ssl, msg, strlen(msg));
+            const char *msg = "404 Not Found";
+            _SendHttpResponse(client, 404, "Not Found", "text/plain", msg, strlen(msg));
             return true;
         }
 
-        // ... (Path Check) ...
-
         if (path.Length() > 1 && path[1] == '/') {
-            const char *msg = "HTTP/1.1 404 Not Found\r\n\r\n404 Not Found";
-            SSL_write(client->ssl, msg, strlen(msg));
+            const char *msg = "404 Not Found";
+            _SendHttpResponse(client, 404, "Not Found", "text/plain", msg, strlen(msg));
             return true;
         }
 
@@ -495,7 +1111,6 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *data, ssize_t len) {
             off_t size;
             file.GetSize(&size);
 
-            // Determine MIME Type
             const char *mime = "application/octet-stream";
             if (path.EndsWith(".html")) mime = "text/html";
             else if (path.EndsWith(".js")) mime = "application/javascript";
@@ -512,10 +1127,9 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *data, ssize_t len) {
 
             SSL_write(client->ssl, header.String(), header.Length());
 
-            // Send File Content
-            char *buf = new char[4096];
+            char *buf = new char[16384];
             while (size > 0) {
-                ssize_t read = file.Read(buf, 4096);
+                ssize_t read = file.Read(buf, 16384);
                 if (read <= 0) break;
 
                 size_t sentTotal = 0;
@@ -523,7 +1137,6 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *data, ssize_t len) {
                     int sent = SSL_write(client->ssl, buf + sentTotal, read - sentTotal);
                     if (sent <= 0) {
                         int err = SSL_get_error(client->ssl, sent);
-                        // Blocking handling bad, but skip for simplicity
                         if (err == SSL_ERROR_WANT_READ || err == SSL_ERROR_WANT_WRITE) {
                             snooze(100);
                             continue;
@@ -535,11 +1148,11 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *data, ssize_t len) {
                 size -= read;
             }
             delete[] buf;
-            return true; // Close after response (HTTP/1.0 style)
+            return true;
         } else {
             printf("File not found: %s\n", filePath.Path());
-            const char *msg = "HTTP/1.1 404 Not Found\r\n\r\n404 Not Found";
-            SSL_write(client->ssl, msg, strlen(msg));
+            const char *msg = "404 Not Found";
+            _SendHttpResponse(client, 404, "Not Found", "text/plain", msg, strlen(msg));
             return true;
         }
     }
@@ -648,12 +1261,36 @@ NetworkServer::SendMessageToTarget(BMessage *msg) {
 
 void
 NetworkServer::SendToClient(ClientState *client, const void *data, size_t len) {
-    if (!client || !client->sslAccepted) return;
-    SSL_write(client->ssl, data, len); // Simple wrapper, assume non-blocking handles minor buffers
+    if (!client || !client->sslAccepted || !data || len == 0) return;
+    auto frameData = std::make_shared<std::vector<uint8>>(
+        static_cast<const uint8 *>(data),
+        static_cast<const uint8 *>(data) + len);
+    _EnqueueClientLocked(client, frameData, true);
+    _WakeSelect();
 }
 
 void
 NetworkServer::_HandleInputPacket(ClientState *client, uint8 opcode, const uint8 *data, size_t len) {
+    if (opcode == 0x08) {
+        // WebSocket Close frame: reply with Close and mark client for removal
+        static const uint8 closeFrame[2] = {0x88, 0x00};
+        if (client && client->ssl && client->sslAccepted)
+            SSL_write(client->ssl, closeFrame, sizeof(closeFrame));
+        if (client)
+            client->closing = true;
+        return;
+    }
+    if (opcode == 0x09) {
+        // WebSocket Ping -> Pong
+        if (client && client->ssl && client->sslAccepted && len <= 125) {
+            uint8 pong[127];
+            pong[0] = 0x8A;
+            pong[1] = (uint8) len;
+            if (len > 0) memcpy(pong + 2, data, len);
+            SSL_write(client->ssl, pong, len + 2);
+        }
+        return;
+    }
     if (opcode != 0x02) return; // Only Binary
 
     // Parse Protobuf
@@ -698,24 +1335,20 @@ NetworkServer::_CheckClipboard() {
                 uint8 headerBuf[16];
                 size_t headerLen = NetworkUtils::MakeWebSocketHeader(serialized.size(), headerBuf, 0x02);
 
+                size_t totalLen = headerLen + serialized.size();
+                auto frameData = std::make_shared<std::vector<uint8>>(totalLen);
+                memcpy(frameData->data(), headerBuf, headerLen);
+                memcpy(frameData->data() + headerLen, serialized.data(), serialized.size());
+
+                bool enqueued = false;
                 for (int32 i = 0; i < fClients.CountItems(); i++) {
                     ClientState *client = (ClientState *) fClients.ItemAt(i);
-                    if (client->isWebSocket && client->sslAccepted) {
-                        // Flatten for SSL
-                        size_t totalLen = headerLen + serialized.size();
-                        uint8 *flatBuf = new uint8[totalLen];
-                        memcpy(flatBuf, headerBuf, headerLen);
-                        memcpy(flatBuf + headerLen, serialized.data(), serialized.size());
-
-                        size_t sentTotal = 0;
-                        while (sentTotal < totalLen) {
-                            int written = SSL_write(client->ssl, flatBuf + sentTotal, totalLen - sentTotal);
-                            if (written <= 0) break;
-                            sentTotal += written;
-                        }
-                        delete[] flatBuf;
+                    if (client->isWebSocket && client->sslAccepted && !client->closing) {
+                        _EnqueueClientLocked(client, frameData, true);
+                        enqueued = true;
                     }
                 }
+                if (enqueued) _WakeSelect();
             }
         }
         be_clipboard->Unlock();

@@ -8,6 +8,9 @@
 #include <Path.h>
 #include <Directory.h>
 #include <stdio.h>
+#include <string.h>
+#include <openssl/sha.h>
+#include <openssl/crypto.h>
 
 #define SETTINGS_DIR_NAME "HaikuRemoteDesktop"
 #define SETTINGS_FILENAME "settings"
@@ -80,6 +83,41 @@ status_t Settings::WriteContent(const char* filePath, const char* content) {
     return B_OK;
 }
 
+BString Settings::HashPassword(const char* plaintext) {
+    if (!plaintext || plaintext[0] == '\0') return "";
+    static const char* kSalt = "haiku-rd-v1:";
+    BString salted(kSalt);
+    salted << plaintext;
+
+    unsigned char digest[SHA256_DIGEST_LENGTH];
+    SHA256(reinterpret_cast<const unsigned char*>(salted.String()),
+           (size_t)salted.Length(), digest);
+
+    char hex[SHA256_DIGEST_LENGTH * 2 + 1];
+    for (int i = 0; i < SHA256_DIGEST_LENGTH; i++) {
+        snprintf(hex + i * 2, 3, "%02x", digest[i]);
+    }
+    hex[SHA256_DIGEST_LENGTH * 2] = '\0';
+    return BString(hex);
+}
+
+void Settings::SetPassword(const char* plaintext) {
+    if (!plaintext || plaintext[0] == '\0') {
+        fPasswordHash = "";
+    } else {
+        fPasswordHash = HashPassword(plaintext);
+    }
+}
+
+bool Settings::VerifyPassword(const char* plaintext) const {
+    if (fPasswordHash.Length() == 0) return true;
+    if (!plaintext) return false;
+    BString candidate = HashPassword(plaintext);
+    if (candidate.Length() != fPasswordHash.Length()) return false;
+    return CRYPTO_memcmp(candidate.String(), fPasswordHash.String(),
+                         (size_t)fPasswordHash.Length()) == 0;
+}
+
 Settings::~Settings() {
 }
 
@@ -114,6 +152,9 @@ status_t Settings::Load() {
 
     if (msg.FindString("key_path", &str) == B_OK) fSSLKeyPath = str;
     // Keep default if not found
+
+    if (msg.FindString("password_hash", &str) == B_OK) fPasswordHash = str;
+    else fPasswordHash = "";
     
     return B_OK;
 }
@@ -139,6 +180,7 @@ status_t Settings::Save() {
     msg.AddUInt16("port", fPort);
     msg.AddString("cert_path", fSSLCertPath);
     msg.AddString("key_path", fSSLKeyPath);
+    msg.AddString("password_hash", fPasswordHash);
 
     return msg.Flatten(&file);
 }

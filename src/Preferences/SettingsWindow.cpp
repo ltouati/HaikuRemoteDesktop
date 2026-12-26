@@ -18,6 +18,7 @@
 #include <FindDirectory.h>
 #include <CheckBox.h>
 #include <stdio.h>
+#include <cstdlib>
 
 
 
@@ -41,6 +42,12 @@ SettingsWindow::SettingsWindow(Settings* settings)
     if (bootEntry.Exists()) {
         fStartOnBoot->SetValue(B_CONTROL_ON);
     }
+
+    // Access Authentication
+    fRequireAuth = new BCheckBox("RequireAuth", "Require password / PIN to connect", NULL);
+    fRequireAuth->SetValue(fSettings->HasPassword() ? B_CONTROL_ON : B_CONTROL_OFF);
+    fPasswordInput = new BTextControl("Password / PIN:", "", NULL);
+    fPasswordInput->TextView()->HideTyping(true);
 
     // Certificate View
     fCertView = new BTextView("CertView");
@@ -66,6 +73,8 @@ SettingsWindow::SettingsWindow(Settings* settings)
         .SetInsets(B_USE_WINDOW_INSETS)
         .Add(fPortInput)
         .Add(fStartOnBoot)
+        .Add(fRequireAuth)
+        .Add(fPasswordInput)
         .Add(new BStringView("Label", "SSL Certificate:"))
         .Add(certScroll)
         .Add(new BStringView("Label", "SSL Private Key:"))
@@ -100,6 +109,20 @@ void SettingsWindow::MessageReceived(BMessage* msg) {
         case MSG_APPLY_SETTINGS: {
             uint16 port = atoi(fPortInput->Text());
             if (port > 0) fSettings->SetPort(port);
+
+            if (fRequireAuth->Value() == B_CONTROL_ON) {
+                const char* pw = fPasswordInput->Text();
+                if (pw && pw[0] != '\0') {
+                    fSettings->SetPassword(pw);
+                } else if (!fSettings->HasPassword()) {
+                    (new BAlert("Password Required",
+                                "Please enter a password or PIN, or uncheck 'Require password / PIN to connect'.",
+                                "OK"))->Go();
+                    break;
+                }
+            } else {
+                fSettings->ClearPassword();
+            }
             
             // Handle Start on Boot
             BPath bootPath;

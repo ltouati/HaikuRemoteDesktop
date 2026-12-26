@@ -63,11 +63,12 @@ add_custom_command(
 )
 
 add_custom_command(
-    OUTPUT ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/index.html ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/messages.js ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/style.css
+    OUTPUT ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/index.html ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/messages.js ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/style.css ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/protobuf.min.js
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/src/UserlandServer/index.html ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/src/UserlandServer/messages.js ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_BINARY_DIR}/src/UserlandServer/style.css ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
-    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/style.css ${CMAKE_SOURCE_DIR}/src/UserlandServer/index.html ${CMAKE_BINARY_DIR}/src/UserlandServer/messages.js
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_CURRENT_SOURCE_DIR}/node_modules/protobufjs/dist/protobuf.min.js ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}
+    DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/style.css ${CMAKE_SOURCE_DIR}/src/UserlandServer/index.html ${CMAKE_BINARY_DIR}/src/UserlandServer/messages.js "${CMAKE_CURRENT_SOURCE_DIR}/node_modules/.install-stamp"
 )
 
 # Build the C++ Screen Server
@@ -87,6 +88,7 @@ add_executable(screen_server
         ${SCREEN_SERVER_SOURCES}
         server.cpp
         ScreenCapture.cpp
+        VenusEncoder.cpp
         VideoEncoder.cpp
         NetworkServer.cpp
         NetworkUtils.cpp
@@ -104,6 +106,7 @@ add_executable(screen_server
         ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/messages.js
         ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/style.css
         ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/index.html
+        ${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/protobuf.min.js
 )
 
 # Generate style.css
@@ -136,6 +139,7 @@ target_link_libraries(HaikuRemoteDesktopPreferences
     PRIVATE
     be
     network
+    OpenSSL::Crypto
 )
 
 

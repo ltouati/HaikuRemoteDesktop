@@ -1,6 +1,6 @@
 /*
  * VideoEncoder.h
- * Encapsulates VP9 Encoder and Color Conversion
+ * Encapsulates Reverse-Venus HW Encoder, x264, and libvpx (VP8/VP9) + AVX2 YUV420
  */
 #ifndef VIDEO_ENCODER_H
 #define VIDEO_ENCODER_H
@@ -8,37 +8,63 @@
 #include <vpx/vpx_encoder.h>
 #include <vpx/vp8cx.h>
 #include <smmintrin.h> // SSE4.1
-#include <immintrin.h> // AVX
+#include <immintrin.h> // AVX / AVX2
 #include <String.h>
 #include <x264.h>
+
+#include "VenusEncoder.h"
 
 class VideoEncoder {
 public:
     VideoEncoder();
-
     ~VideoEncoder();
 
-    status_t Init(const int width, const int height, int32 bitrateKbps = 2000, const char *codec = "vp8");
+    status_t Init(const int width, const int height, int32 bitrateKbps = 2000,
+                  const char *codec = "h264", int32 fps = 30);
 
-    // Encodes raw RGB bits. Returns encoded packets via iterator.
+    // Encodes raw RGB bits (or KMS scanout directly when UsesKmsCapture() is true).
     // Use GetNextPacket loop after calling Encode.
     status_t Encode(const uint8 *bits, int32 stride, int64 pts, const bool forceKeyframe);
 
     const vpx_codec_cx_pkt_t *GetNextPacket(vpx_codec_iter_t *iter);
 
     void SetBitrate(int32 kbps);
+    void SetFps(int32 fps);
 
     const char *GetCodecName() const;
-    
+    const char *GetBackendName() const;
+
+    bool UsesVenus() const { return fUseVenus; }
+    bool UsesKmsCapture() const { return fUseVenus && fVenusEncoder.UsesKmsCapture(); }
+    bool LastFrameUnchanged() const { return fLastFrameUnchanged; }
+    bool HasPendingResize(int32 *outWidth, int32 *outHeight) const;
+    uint32_t GetVenusCodecMask() const { return fVenusEncoder.SupportedCodecMask(); }
+
     // H.264 Specific
     bool GetExtraData(uint8 **data, size_t *size);
 
 private:
+    void _Cleanup();
+
+    // Unified single-pass AVX2 BGRA32 -> I420 converter
+    static void _RGBToYUV420Planes(const uint8 *rgb, int32 stride,
+                                   uint8 *yPlane, int yStride,
+                                   uint8 *uPlane, int uStride,
+                                   uint8 *vPlane, int vStride,
+                                   int width, int height);
+
+    VenusEncoder fVenusEncoder;
+    bool fUseVenus;
+    bool fLastFrameUnchanged;
+    bool fPendingResize;
+    int32 fPendingWidth;
+    int32 fPendingHeight;
+
     vpx_codec_ctx_t fCodec;
     vpx_codec_enc_cfg_t fVpxCfg;
     vpx_image_t *fVpxImg;
-    
-    // H.264 State
+
+    // H.264 Software State
     x264_t *fX264Codec;
     x264_param_t fX264Param;
     x264_picture_t fX264PicIn;
@@ -46,16 +72,12 @@ private:
     x264_nal_t *fNals;
     int fNalCount;
     int fCurrentNal;
-    
-    // Wrapper to return X264 data as VPX packet to avoid changing server.cpp too much
+
+    // Wrapper to return Venus / X264 data as VPX packet
     vpx_codec_cx_pkt_t fFakePkt;
 
     bool fInitialized;
-
-    // SIMD Color Conversion
-    void _RGBToYUV420(const uint8 *rgb, int32 stride, vpx_image_t *img, const int width, const int height);
-    // Overload for x264 picture
-    void _RGBToYUV420_X264(const uint8 *rgb, int32 stride, x264_picture_t *pic, const int width, const int height);
+    int32 fFps;
 
     BString fCodecName;
 };

@@ -11,7 +11,6 @@
 #include "NetworkServer.h"
 #include "InputDriverManager.h"
 #include "NetworkUtils.h"
-#include "NetworkUtils.h"
 #include <Screen.h>
 #include <Clipboard.h>
 #include "Settings.h"
@@ -21,6 +20,7 @@
 #define RING_BUFFER_SIZE (16 * 1024 * 1024)
 
 #define MSG_SETTINGS_CHANGED 'stch'
+#define MSG_KMS_RESIZE 'krsz'
 
 class ScreenApp : public BApplication {
 public:
@@ -34,9 +34,10 @@ public:
         fNetworkServer = nullptr;
         fInputManager = new InputDriverManager();
         fSettings = new Settings();
-        fCurrentCodec = "vp8";
+        fCurrentCodec = "h264";
         fTargetFps = 30;
         fFrameWaitTime = 33333; // ~30 FPS
+        fForceNextKeyframe = 0;
         fCaptureSem = create_sem(0, "CaptureSignal");
     }
 
@@ -81,18 +82,20 @@ public:
         // 2. Start Network Server
         // Retry finding port loop? Input Server might take a moment to create the port.
         port_id inputPort = -1;
-        for (int i = 0; i < 20; i++) {
+        for (int i = 0; i < 20 && !fTerminating; i++) {
             inputPort = find_port("virtual_mouse_input");
             if (inputPort >= 0) break;
             printf("Waiting for virtual_mouse_input port... (%d/20)\n", i + 1);
-            snooze(1000000);
+            snooze(500000);
         }
+        if (fTerminating) return;
 
         if (inputPort < B_OK) {
             fprintf(stderr, "Warning: VirtualMouse input port not found after install.\n");
         }
 
         fNetworkServer = new NetworkServer(inputPort);
+        fNetworkServer->SetPasswordHash(fSettings->PasswordHash());
         if (fNetworkServer->Start(fSettings->Port(), fSettings->SSLCertPath(), fSettings->SSLKeyPath()) < B_OK) {
             fprintf(stderr, "Failed to bind to port 8443\n");
             Quit();
@@ -127,8 +130,20 @@ public:
     virtual void MessageReceived(BMessage *msg) {
         switch (msg->what) {
             case MSG_CLIENTS_CONNECTED:
-                printf("Client Connected: Starting/Restarting Capture\n");
-                _StartCapture();
+                if (fCapturing) {
+                    printf("Additional Client Connected: Forcing Keyframe\n");
+                    atomic_set(&fForceNextKeyframe, 1);
+                    release_sem(fCaptureSem);
+                } else {
+                    printf("Client Connected: Starting Capture\n");
+                    _StartCapture();
+                }
+                break;
+            case MSG_KMS_RESIZE:
+                if (fCapturing) {
+                    printf("KMS Resize / Encoder Recovery: Restarting Capture\n");
+                    _StartCapture();
+                }
                 break;
             case MSG_NO_CLIENTS:
                 printf("No Clients: Stopping Capture\n");
@@ -183,6 +198,13 @@ public:
 
     virtual bool QuitRequested() {
         fTerminating = true;
+        if (fNetworkServer) {
+            fNetworkServer->RequestStop();
+        }
+
+        // Stop capture first so no thread is calling Broadcast() or Capture()
+        // while we tear down NetworkServer and ScreenCapture.
+        _StopCapture();
 
         if (fNetworkServer) {
             fNetworkServer->Stop();
@@ -191,9 +213,8 @@ public:
         status_t exitValue;
         if (fNetworkThread > 0) {
             wait_for_thread(fNetworkThread, &exitValue);
+            fNetworkThread = -1;
         }
-
-        _StopCapture();
 
         if (fScreenCapture) {
             if (fScreenCapture->Lock()) {
@@ -213,13 +234,19 @@ public:
 
     void _RestartServer() {
         printf("Restarting Server with new settings...\n");
-        
+
+        _StopCapture();
+
         if (fNetworkServer) {
+            fNetworkServer->RequestStop();
             fNetworkServer->Stop();
-            // Wait for thread?
-            status_t exitVal;
-            wait_for_thread(fNetworkThread, &exitVal);
+            if (fNetworkThread > 0) {
+                status_t exitVal;
+                wait_for_thread(fNetworkThread, &exitVal);
+                fNetworkThread = -1;
+            }
             delete fNetworkServer;
+            fNetworkServer = nullptr;
         }
 
         // Reload settings in case they changed on disk
@@ -233,6 +260,7 @@ public:
         }
 
         fNetworkServer = new NetworkServer(inputPort);
+        fNetworkServer->SetPasswordHash(fSettings->PasswordHash());
         status_t status = fNetworkServer->Start(fSettings->Port(), fSettings->SSLCertPath(), fSettings->SSLKeyPath());
         if (status != B_OK) {
             fprintf(stderr, "Failed to restart network server: %s\n", strerror(status));
@@ -267,6 +295,7 @@ private:
     bigtime_t fFrameWaitTime;
 
     int fFrameCount;
+    int32 fForceNextKeyframe;
     sem_id fCaptureSem;
 
     static status_t _NetworkLoopSync(void *data) {
@@ -298,13 +327,26 @@ private:
 
         fNetworkServer->SetScreenCapture(fScreenCapture);
 
-        if (fVideoEncoder->Init(fScreenCapture->Width(), fScreenCapture->Height(), 2000, fCurrentCodec.String()) !=
-            B_OK) {
-            fprintf(stderr, "Failed to init VideoEncoder\n");
-            return;
+        int32 bitrate = fNetworkServer ? fNetworkServer->GetBitrate() : 2000;
+        if (fVideoEncoder->Init(fScreenCapture->Width(), fScreenCapture->Height(),
+                                bitrate, fCurrentCodec.String(), fTargetFps) != B_OK) {
+            fprintf(stderr, "Failed to init VideoEncoder for '%s', falling back to h264\n",
+                    fCurrentCodec.String());
+            fCurrentCodec = "h264";
+            if (fVideoEncoder->Init(fScreenCapture->Width(), fScreenCapture->Height(),
+                                    bitrate, "h264", fTargetFps) != B_OK) {
+                fprintf(stderr, "Failed to init h264, falling back to vp8\n");
+                fCurrentCodec = "vp8";
+                if (fVideoEncoder->Init(fScreenCapture->Width(), fScreenCapture->Height(),
+                                        bitrate, "vp8", fTargetFps) != B_OK) {
+                    fprintf(stderr, "Failed to init VideoEncoder\n");
+                    return;
+                }
+            }
         }
 
         fFrameCount = 0;
+        atomic_set(&fForceNextKeyframe, 1);
         fCapturing = true;
 
         fCaptureThread = spawn_thread(_CaptureLoopSync, "Screen Capture",
@@ -313,15 +355,34 @@ private:
         if (fCaptureThread >= B_OK) resume_thread(fCaptureThread);
         else fCapturing = false;
 
+        // Build hardware codec list for UI
+        uint32_t hwMask = fVideoEncoder->GetVenusCodecMask();
+        BString hwCodecs("[");
+        bool firstHw = true;
+        auto appendCodec = [&](uint32_t bit, const char *name) {
+            if ((hwMask & (1U << bit)) != 0) {
+                if (!firstHw) hwCodecs << ",";
+                hwCodecs << "\"" << name << "\"";
+                firstHw = false;
+            }
+        };
+        appendCodec(1, "h264");
+        appendCodec(2, "hevc");
+        appendCodec(3, "vp9");
+        appendCodec(4, "av1");
+        hwCodecs << "]";
+
         // Send Init Config to Client
         BString config;
         config << "{\"type\": \"init\", \"width\": " << fScreenCapture->Width()
                 << ", \"height\": " << fScreenCapture->Height()
-                << ", \"codec\": \"" << fVideoEncoder->GetCodecName() << "\"}";
+                << ", \"codec\": \"" << fVideoEncoder->GetCodecName() << "\""
+                << ", \"backend\": \"" << fVideoEncoder->GetBackendName() << "\""
+                << ", \"kmsCapture\": " << (fVideoEncoder->UsesKmsCapture() ? "true" : "false")
+                << ", \"hwCodecs\": " << hwCodecs << "}";
 
         uint8 headerBuf[16];
         size_t headerLen = NetworkUtils::MakeWebSocketHeader(config.Length(), headerBuf, 0x01); // 0x01 = Text
-
 
         fNetworkServer->Broadcast(headerBuf, headerLen, config.String(), config.Length());
         fNetworkServer->SetWelcomeMessage(config.String(), config.Length());
@@ -329,11 +390,14 @@ private:
 
     void _StopCapture() {
         fCapturing = false;
+        release_sem(fCaptureSem);
         if (fCaptureThread > 0) {
             status_t exitVal;
             wait_for_thread(fCaptureThread, &exitVal);
             fCaptureThread = -1;
         }
+        if (fScreenCapture)
+            fScreenCapture->Stop();
     }
 
     status_t _CaptureLoop() {
@@ -346,79 +410,110 @@ private:
             bigtime_t waitTime = nextFrameTime - now;
 
             if (waitTime < 0) {
-                // We are late or just starting
-                waitTime = 0;
                 // If extremely late (e.g. paused/lag spike > 100ms), reset schedule
                 if (waitTime < -100000) nextFrameTime = now;
+                // We are late or just starting
+                waitTime = 0;
             }
 
             acquire_sem_etc(fCaptureSem, 1, B_RELATIVE_TIMEOUT, waitTime);
+            if (!fCapturing || fTerminating)
+                break;
             
             // Advance schedule for next frame
             nextFrameTime += fFrameWaitTime;
 
             int64 pts = fFrameCount++;
 
-            // Disable waitRetrace (false) to let fFrameWaitTime control the FPS.
-            // Otherwise, WaitForRetrace + acquire_sem delay caps us at ~30FPS on 60Hz systems.
-            if (fScreenCapture->Capture(false) != B_OK) {
-                snooze(10000); // Wait bit more if screen not ready
-                continue;
+            const uint8 *frameBits = nullptr;
+            int32 frameStride = 0;
+            const bool kmsCapture = fVideoEncoder->UsesKmsCapture();
+
+            if (!kmsCapture) {
+                // Disable waitRetrace (false) to let fFrameWaitTime control the FPS.
+                // Otherwise, WaitForRetrace + acquire_sem delay caps us at ~30FPS on 60Hz systems.
+                if (fScreenCapture->Capture(false) != B_OK) {
+                    snooze(10000); // Wait bit more if screen not ready
+                    continue;
+                }
+
+                if (!fScreenCapture->IsConnected()) {
+                    snooze(10000);
+                    continue;
+                }
+
+                frameBits = fScreenCapture->GetScreenBits();
+                frameStride = (int32)fScreenCapture->GetRowBytes();
             }
 
-            if (!fScreenCapture->IsConnected()) {
+            bool forceKeyframe = (atomic_get_and_set(&fForceNextKeyframe, 0) != 0);
+            now = system_time();
+            if (!kmsCapture && (now - lastKeyframeTime > 5000000)) {
+                forceKeyframe = true;
+            }
+
+            status_t encStatus = fVideoEncoder->Encode(frameBits, frameStride, pts, forceKeyframe);
+            if (encStatus != B_OK) {
+                if (fVideoEncoder->UsesVenus()) {
+                    fprintf(stderr, "Venus encode error, triggering recovery...\n");
+                    PostMessage(MSG_KMS_RESIZE);
+                    break;
+                }
                 snooze(10000);
                 continue;
             }
 
-            bool forceKeyframe = false;
-            now = system_time();
-            if (now - lastKeyframeTime > 60000000) forceKeyframe = true;
+            int32 newW = 0, newH = 0;
+            if (fVideoEncoder->HasPendingResize(&newW, &newH)) {
+                printf("KMS source resized to %ldx%ld, restarting encoder\n", newW, newH);
+                PostMessage(MSG_KMS_RESIZE);
+                break;
+            }
 
-            // Zero Copy! Direct access to screen memory
-            if (fVideoEncoder->Encode(fScreenCapture->GetScreenBits(), fScreenCapture->GetRowBytes(), pts,
-                                      forceKeyframe) == B_OK) {
-                vpx_codec_iter_t iter = nullptr;
-                const vpx_codec_cx_pkt_t *pkt = nullptr;
+            if (fVideoEncoder->LastFrameUnchanged()) {
+                continue;
+            }
 
-                while ((pkt = fVideoEncoder->GetNextPacket(&iter)) != nullptr) {
-                    if (pkt->kind == VPX_CODEC_CX_FRAME_PKT) {
-                        bool isKey = (pkt->data.frame.flags & VPX_FRAME_IS_KEY);
-                        if (isKey) lastKeyframeTime = system_time();
+            vpx_codec_iter_t iter = nullptr;
+            const vpx_codec_cx_pkt_t *pkt = nullptr;
 
-                        // Construct Payload: [Meta(1)] + [Frame(N)] + [Magic(4)]
-                        size_t frameSz = pkt->data.frame.sz;
-                        size_t payloadSz = 1 + frameSz + 4;
+            while ((pkt = fVideoEncoder->GetNextPacket(&iter)) != nullptr) {
+                if (pkt->kind == VPX_CODEC_CX_FRAME_PKT) {
+                    bool isKey = (pkt->data.frame.flags & VPX_FRAME_IS_KEY);
+                    if (isKey) lastKeyframeTime = system_time();
 
-                        // Construct WebSocket Header
-                        uint8 headerBuf[16];
-                        size_t headerLen = NetworkUtils::MakeWebSocketHeader(payloadSz, headerBuf, 0x02); // Binary
+                    // Construct Payload: [Meta(1)] + [Frame(N)] + [Magic(4)]
+                    size_t frameSz = pkt->data.frame.sz;
+                    size_t payloadSz = 1 + frameSz + 4;
 
-                        // Prepare Data Chunks (Scatter/Gather)
-                        uint8 metaByte = isKey ? 0x01 : 0x00;
-                        static const uint8 magicBytes[] = {0xDE, 0xAD, 0xBE, 0xEF};
+                    // Construct WebSocket Header
+                    uint8 headerBuf[16];
+                    size_t headerLen = NetworkUtils::MakeWebSocketHeader(payloadSz, headerBuf, 0x02); // Binary
 
-                        struct iovec vec[4];
+                    // Prepare Data Chunks (Scatter/Gather)
+                    uint8 metaByte = isKey ? 0x01 : 0x00;
+                    static const uint8 magicBytes[] = {0xDE, 0xAD, 0xBE, 0xEF};
 
-                        // 1. WebSocket Frame Header
-                        vec[0].iov_base = headerBuf;
-                        vec[0].iov_len = headerLen;
+                    struct iovec vec[4];
 
-                        // 2. Meta
-                        vec[1].iov_base = &metaByte;
-                        vec[1].iov_len = 1;
+                    // 1. WebSocket Frame Header
+                    vec[0].iov_base = headerBuf;
+                    vec[0].iov_len = headerLen;
 
-                        // 3. Video Frame (Zero Copy from Encoder output)
-                        vec[2].iov_base = pkt->data.frame.buf;
-                        vec[2].iov_len = frameSz;
+                    // 2. Meta
+                    vec[1].iov_base = &metaByte;
+                    vec[1].iov_len = 1;
 
-                        // 4. Magic
-                        vec[3].iov_base = (void *) magicBytes;
-                        vec[3].iov_len = 4;
+                    // 3. Video Frame (Zero Copy from Encoder output)
+                    vec[2].iov_base = pkt->data.frame.buf;
+                    vec[2].iov_len = frameSz;
 
-                        // Broadcast
-                        fNetworkServer->Broadcast(vec, 4);
-                    }
+                    // 4. Magic
+                    vec[3].iov_base = (void *) magicBytes;
+                    vec[3].iov_len = 4;
+
+                    // Broadcast (non-blocking enqueue; mark keyframes as critical)
+                    fNetworkServer->Broadcast(vec, 4, isKey);
                 }
             }
 
@@ -511,7 +606,6 @@ private:
         bool wasCapturing = fCapturing;
         if (wasCapturing) _StopCapture();
         if (wasCapturing) _StartCapture();
-        if (wasCapturing) _StartCapture();
         // If not capturing, it will be used next start
     }
 
@@ -521,6 +615,8 @@ private:
         
         fTargetFps = fps;
         fFrameWaitTime = 1000000 / fps; // microseconds per frame
+        if (fVideoEncoder)
+            fVideoEncoder->SetFps(fps);
         
         printf("FPS Changed to %d (WaitTime: %ld us)\n", fTargetFps, fFrameWaitTime);
     }
@@ -558,6 +654,7 @@ void signal_handler(int sig) {
 }
 
 int main() {
+    signal(SIGPIPE, SIG_IGN);
     signal(SIGINT, signal_handler);
     signal(SIGTERM, signal_handler);
 

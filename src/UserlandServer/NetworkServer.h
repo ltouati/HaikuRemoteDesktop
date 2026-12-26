@@ -11,7 +11,8 @@
 #include <String.h>
 #include <Messenger.h>
 #include <Locker.h>
-#include <Locker.h>
+#include <deque>
+#include <memory>
 #include <vector>
 #include <map>
 #include <string>
@@ -46,6 +47,7 @@ public:
 
     status_t Start(uint16 port, const char* certPath = "server.crt", const char* keyPath = "server.key");
 
+    void RequestStop();
     void Stop();
 
     void SetTarget(BMessenger target);
@@ -57,16 +59,25 @@ public:
     // Process socket events (Non-blocking)
     void ProcessEvents();
 
-    // Broadcast frame to all WebSocket clients (Scatter/Gather)
-    void Broadcast(const struct iovec *vec, int count);
+    // Broadcast frame to all WebSocket clients (Scatter/Gather, non-blocking enqueue)
+    void Broadcast(const struct iovec *vec, int count, bool critical = true);
 
     // Legacy helper (wraps above)
-    void Broadcast(const void *header, size_t headerLen, const void *data, size_t dataLen);
+    void Broadcast(const void *header, size_t headerLen, const void *data, size_t dataLen, bool critical = true);
+
+    struct OutgoingFrame {
+        std::shared_ptr<std::vector<uint8>> data;
+        size_t offset;
+        bool critical;
+    };
 
     struct ClientState {
         int socket;
         bool isWebSocket;
+        bool closing;
         std::vector<uint8> buffer;
+        std::deque<OutgoingFrame> sendQueue;
+        bigtime_t lastWriteProgress;
         SSL *ssl;
         bool sslAccepted;
     };
@@ -84,6 +95,8 @@ public:
         fWelcomeMessage.SetTo(msg, len);
     }
 
+    void SetPasswordHash(const char *hash);
+
     void SetCursor(float x, float y);
 
     bool GetLastCursor(float &x, float &y, bigtime_t &time);
@@ -96,9 +109,17 @@ private:
     bigtime_t fLastCursorTime;
 
     int fServerSocket;
+    int fWakePipe[2];
     BList fClients; // List of ClientState*
     port_id fInputPort;
-    bool fRunning;
+    volatile bool fRunning;
+
+    void _RemoveClientLocked(int32 index);
+    void _WakeSelect();
+    void _EnqueueClientLocked(ClientState *client,
+                              const std::shared_ptr<std::vector<uint8>> &frameData,
+                              bool critical);
+    bool _FlushClientLocked(ClientState *client);
 
     BMessenger fTarget;
     int32 fWebSocketClientCount;
@@ -108,7 +129,21 @@ private:
     void _HandleNewConnection();
 
     // Returns true if connection should be closed
-    bool _ParseHTTP(ClientState *client, const char *data, ssize_t len);
+    bool _ParseHTTP(ClientState *client, const char *headerData, size_t headerLen,
+                    const uint8 *bodyData, size_t bodyLen);
+
+    bool _IsAuthenticated(const BString &cookieHeader) const;
+    BString _CreateSessionToken();
+    void _SendHttpResponse(ClientState *client, int statusCode, const char *statusText,
+                           const char *contentType, const void *body, size_t bodyLen,
+                           const char *extraHeaders = nullptr);
+    bool _HandleFileUpload(ClientState *client, const BString &query,
+                           const uint8 *bodyData, size_t bodyLen);
+    bool _HandleFileList(ClientState *client);
+    bool _HandleFileDownload(ClientState *client, const BString &query);
+
+    BString fPasswordHash;
+    std::deque<std::string> fValidTokens;
 
     // Returns number of bytes consumed from buffer. 0 if incomplete.
     size_t _ParseWebSocketFrame(ClientState *client);
