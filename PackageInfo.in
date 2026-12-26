@@ -37,3 +37,7 @@ requires {
 	lib:libvpx
 	lib:libx264
 }
+
+global-writable-files {
+	settings/RenkuShell/notifications.d/desktop-sharing.json keep-old
+}

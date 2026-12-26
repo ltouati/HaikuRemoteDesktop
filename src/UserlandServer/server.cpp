@@ -263,7 +263,9 @@ public:
                 BMessage reply(B_REPLY);
                 int32 clients = fNetworkServer ? fNetworkServer->GetWebSocketClientCount() : 0;
                 reply.AddInt32("clients", clients);
+                reply.AddInt32("port", fSettings ? (int32)fSettings->Port() : 8443);
                 reply.AddString("url", _BuildLanUrl());
+                reply.AddString("codec", fCurrentCodec.String());
                 msg->SendReply(&reply);
                 break;
             }
@@ -366,7 +368,8 @@ public:
                  fNetworkThread = -1;
              }
              BNotification notification(B_INFORMATION_NOTIFICATION);
-             notification.SetTitle("Haiku Remote Desktop");
+             notification.SetGroup("Desktop Sharing");
+             notification.SetTitle("Desktop Sharing");
              BString content;
              content.SetToFormat("Server restarted.\nListening on port %d", fSettings->Port());
              notification.SetContent(content);

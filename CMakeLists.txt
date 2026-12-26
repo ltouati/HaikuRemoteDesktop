@@ -16,6 +16,7 @@ include_directories("/boot/system/develop/headers/private/kernel")
 # Add Sub-projects
 add_subdirectory(src/InputDriver)
 add_subdirectory(src/UserlandServer)
+add_subdirectory(src/RenkuShell)
 
 message(STATUS "Build configured. output will be in: ${CMAKE_BINARY_DIR}/dist")
 
@@ -33,6 +34,10 @@ add_custom_target(package_haiku
     # 2. Create Directory Structure
     COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/apps/HaikuRemoteDesktop
     COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/add-ons/input_server/devices
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/add-ons/RenkuShell/ControlCenter
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/add-ons/RenkuShell/Today
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/add-ons/RenkuShell/Notifications
+    COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/settings/RenkuShell/notifications.d
     COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/preferences
     COMMAND ${CMAKE_COMMAND} -E make_directory ${STAGING_DIR}/data/deskbar/menu/Preferences
     
@@ -40,6 +45,17 @@ add_custom_target(package_haiku
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:screen_server> ${STAGING_DIR}/apps/HaikuRemoteDesktop/HaikuRemoteDesktop
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:virtual_input_server_addon> ${STAGING_DIR}/add-ons/input_server/devices/virtual_input_server_addon
     COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:HaikuRemoteDesktopPreferences> ${STAGING_DIR}/preferences/HaikuRemoteDesktopPreferences
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:renku_ds_toggle> ${STAGING_DIR}/add-ons/RenkuShell/ControlCenter/desktop-sharing
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:renku_ds_url> ${STAGING_DIR}/add-ons/RenkuShell/ControlCenter/desktop-sharing-url
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:renku_ds_today> ${STAGING_DIR}/add-ons/RenkuShell/Today/desktop-sharing
+    COMMAND ${CMAKE_COMMAND} -E copy $<TARGET_FILE:renku_ds_notifier> ${STAGING_DIR}/add-ons/RenkuShell/Notifications/desktop-sharing-notifier
+    COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/src/RenkuShell/desktop-sharing.json ${STAGING_DIR}/settings/RenkuShell/notifications.d/desktop-sharing.json
+    COMMAND chmod 0755
+        ${STAGING_DIR}/add-ons/RenkuShell/ControlCenter/desktop-sharing
+        ${STAGING_DIR}/add-ons/RenkuShell/ControlCenter/desktop-sharing-url
+        ${STAGING_DIR}/add-ons/RenkuShell/Today/desktop-sharing
+        ${STAGING_DIR}/add-ons/RenkuShell/Notifications/desktop-sharing-notifier
+    COMMAND chmod 0644 ${STAGING_DIR}/settings/RenkuShell/notifications.d/desktop-sharing.json
     
     # 4. Copy Web Assets
     COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/src/UserlandServer/index.html ${STAGING_DIR}/apps/HaikuRemoteDesktop/index.html
@@ -56,5 +72,5 @@ add_custom_target(package_haiku
     # 7. Create Package (Remove -b flag!)
     COMMAND package create -v -i ${CMAKE_BINARY_DIR}/PackageInfo -C ${STAGING_DIR} ${CMAKE_BINARY_DIR}/${PACKAGE_NAME}
     
-    DEPENDS screen_server virtual_input_server_addon HaikuRemoteDesktopPreferences
+    DEPENDS screen_server virtual_input_server_addon HaikuRemoteDesktopPreferences renku_ds_toggle renku_ds_url renku_ds_today renku_ds_notifier
 )

@@ -17,6 +17,7 @@
 #include <errno.h>
 #include <sys/stat.h>
 #include <netinet/tcp.h>
+#include <arpa/inet.h>
 #include <Path.h>
 #include <File.h>
 #include <Directory.h>
@@ -708,6 +709,9 @@ NetworkServer::_HandleNewConnection() {
         client->closing = false;
         client->closeAfterFlush = false;
         client->connectedAt = system_time();
+        char ipBuf[INET_ADDRSTRLEN] = "unknown";
+        inet_ntop(AF_INET, &clientAddr.sin_addr, ipBuf, sizeof(ipBuf));
+        client->peerIp = ipBuf;
         client->lastWriteProgress = client->connectedAt;
         client->ssl = ssl;
         SSL_set_fd(client->ssl, clientSocket);
@@ -948,6 +952,7 @@ NetworkServer::_HandleFileUpload(ClientState *client, const BString &query,
     close(fd);
 
     BNotification notif(B_INFORMATION_NOTIFICATION);
+    notif.SetGroup("Desktop Sharing");
     notif.SetTitle("Desktop Sharing");
     BString content;
     content.SetToFormat("File received:\n%s", fullPath.c_str());
@@ -1191,6 +1196,17 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *headerData, size_t he
                 bigtime_t backoffSec = (bigtime_t)1 << shift;
                 if (backoffSec > 60) backoffSec = 60;
                 fAuthLockoutUntil = now + backoffSec * 1000000LL;
+
+                if (fFailedAuthCount == 5) {
+                    BNotification alertNotif(B_IMPORTANT_NOTIFICATION);
+                    alertNotif.SetGroup("Desktop Sharing");
+                    alertNotif.SetTitle("Login temporarily locked");
+                    BString alertBody;
+                    alertBody.SetToFormat("Too many invalid password attempts from %s.",
+                                          client->peerIp.empty() ? "unknown" : client->peerIp.c_str());
+                    alertNotif.SetContent(alertBody);
+                    alertNotif.Send();
+                }
             }
             const char *resp = "{\"ok\":false,\"error\":\"Invalid password\"}";
             _SendHttpResponse(client, 401, "Unauthorized", "application/json", resp, strlen(resp));
@@ -1269,6 +1285,17 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *headerData, size_t he
         if (fTarget.IsValid()) {
             fTarget.SendMessage(MSG_CLIENTS_CONNECTED);
         }
+
+        BNotification connNotif(B_INFORMATION_NOTIFICATION);
+        connNotif.SetGroup("Desktop Sharing");
+        connNotif.SetTitle("Remote session started");
+        BString connBody;
+        int32 activeCount = fWebSocketClientCount.load();
+        connBody.SetToFormat("Browser connected from %s (%" B_PRId32 " active).",
+                             client->peerIp.empty() ? "unknown" : client->peerIp.c_str(),
+                             activeCount);
+        connNotif.SetContent(connBody);
+        connNotif.Send();
         return false; // Keep open
     } else {
         // Static File Serving

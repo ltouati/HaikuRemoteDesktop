@@ -89,6 +89,7 @@ public:
         bigtime_t lastWriteProgress;
         SSL *ssl;
         bool sslAccepted;
+        std::string peerIp;
     };
 
     // Accessors for Handlers

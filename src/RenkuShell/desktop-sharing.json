@@ -1,0 +1,41 @@
+{
+  "rules": [
+    {
+      "match_group": "Desktop Sharing",
+      "match_title_contains": "started",
+      "accent": "#2563eb",
+      "badge": "LIVE",
+      "icon": "video",
+      "pinned": true,
+      "actions": [
+        {
+          "id": "open-prefs",
+          "label": "Preferences",
+          "open_app": "/boot/system/preferences/HaikuRemoteDesktopPreferences"
+        }
+      ]
+    },
+    {
+      "match_group": "Desktop Sharing",
+      "match_title_contains": "locked",
+      "accent": "#dc2626",
+      "badge": "SECURITY",
+      "icon": "lock",
+      "pinned": true,
+      "actions": [
+        {
+          "id": "open-prefs",
+          "label": "Security Settings",
+          "open_app": "/boot/system/preferences/HaikuRemoteDesktopPreferences"
+        }
+      ]
+    },
+    {
+      "match_group": "Desktop Sharing",
+      "match_content_contains": "File received",
+      "accent": "#16a34a",
+      "badge": "FILE",
+      "icon": "check"
+    }
+  ]
+}

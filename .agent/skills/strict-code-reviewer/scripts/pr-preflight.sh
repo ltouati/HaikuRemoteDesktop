@@ -152,6 +152,9 @@ if [[ "$RUN_TESTS" -eq 1 ]]; then
 		tests/iteration3_clipboard_test.cpp -o /tmp/hrd_t4 && /tmp/hrd_t4 && rm -f /tmp/hrd_t4
 	g++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror \
 		-Isrc/UserlandServer tests/security_hardening_test.cpp -o /tmp/hrd_t5 && /tmp/hrd_t5 && rm -f /tmp/hrd_t5
+	g++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror \
+		-Isrc/RenkuShell tests/renku_plugin_test.cpp -o /tmp/hrd_t6 && /tmp/hrd_t6 && rm -f /tmp/hrd_t6
+	node -e 'JSON.parse(require("fs").readFileSync("src/RenkuShell/desktop-sharing.json","utf8")); console.log("[PASS] desktop-sharing.json valid");'
 
 	node tests/test_client_modifiers.js
 	node tests/test_client_layout.js
