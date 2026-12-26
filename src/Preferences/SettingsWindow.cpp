@@ -60,11 +60,24 @@ SettingsWindow::SettingsWindow(Settings* settings)
 	BBox* serviceBox = new BBox("ServiceBox");
 	serviceBox->SetLabel("Service");
 
-	BStringView* statusLabel = new BStringView("StatusLabel", "Status:");
-	statusLabel->SetAlignment(B_ALIGN_RIGHT);
+	// Shared label column width so Service and Access & Startup align pixel-for-pixel
+	float labelColWidth = std::max(
+		be_plain_font->StringWidth("Password / PIN:"),
+		be_plain_font->StringWidth("Connect URL:")) + 6.0f;
 
+	auto makeRowLabel = [&](const char* name, const char* text) -> BStringView* {
+		BStringView* lbl = new BStringView(name, text);
+		lbl->SetAlignment(B_ALIGN_RIGHT);
+		lbl->SetExplicitMinSize(BSize(labelColWidth, B_SIZE_UNSET));
+		lbl->SetExplicitMaxSize(BSize(labelColWidth, B_SIZE_UNSET));
+		lbl->SetExplicitAlignment(BAlignment(B_ALIGN_RIGHT, B_ALIGN_VERTICAL_CENTER));
+		return lbl;
+	};
+
+	BStringView* statusLabel = makeRowLabel("StatusLabel", "Status:");
 	fStatusValueView = new BStringView("StatusValue", "Checking...");
 	fStatusValueView->SetFont(be_bold_font);
+	fStatusValueView->SetExplicitAlignment(BAlignment(B_ALIGN_LEFT, B_ALIGN_VERTICAL_CENTER));
 
 	fToggleServiceButton = new BButton("ToggleService", "Start Service",
 		new BMessage(MSG_TOGGLE_SERVICE));
@@ -80,55 +93,49 @@ SettingsWindow::SettingsWindow(Settings* settings)
 	fCopyUrlButton->SetExplicitMinSize(BSize(btnWidth, B_SIZE_UNSET));
 	fCopyUrlButton->SetExplicitMaxSize(BSize(btnWidth, B_SIZE_UNSET));
 
-	// Shared label column width so Service and Access & Startup align vertically
-	float labelColWidth = std::max(
-		be_plain_font->StringWidth("Password / PIN:"),
-		be_plain_font->StringWidth("Connect URL:")) + 8.0f;
-	statusLabel->SetExplicitMinSize(BSize(labelColWidth, B_SIZE_UNSET));
-	statusLabel->SetExplicitMaxSize(BSize(labelColWidth, B_SIZE_UNSET));
-
-	fUrlControl = new BTextControl("UrlControl", "Connect URL:",
+	BStringView* urlLabel = makeRowLabel("UrlLabel", "Connect URL:");
+	fUrlControl = new BTextControl("UrlControl", NULL,
 		_DetectConnectionUrl().String(), NULL);
 	fUrlControl->TextView()->MakeEditable(false);
-	fUrlControl->SetAlignment(B_ALIGN_RIGHT, B_ALIGN_LEFT);
-	BLayoutItem* urlLabelItem = fUrlControl->CreateLabelLayoutItem();
-	urlLabelItem->SetExplicitMinSize(BSize(labelColWidth, B_SIZE_UNSET));
-	urlLabelItem->SetExplicitMaxSize(BSize(labelColWidth, B_SIZE_UNSET));
-	BLayoutItem* urlTextItem = fUrlControl->CreateTextViewLayoutItem();
-	urlTextItem->SetExplicitMinSize(BSize(220.0f, B_SIZE_UNSET));
-	urlTextItem->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
+	fUrlControl->SetExplicitMinSize(BSize(240.0f, B_SIZE_UNSET));
+	fUrlControl->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, fUrlControl->PreferredSize().height));
+	fUrlControl->SetExplicitAlignment(BAlignment(B_ALIGN_USE_FULL_WIDTH, B_ALIGN_VERTICAL_CENTER));
 
 	BView* serviceContent = new BView("ServiceContent", 0);
 	serviceContent->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
-	BLayoutBuilder::Grid<>(serviceContent, B_USE_DEFAULT_SPACING, B_USE_DEFAULT_SPACING)
+	BLayoutBuilder::Group<>(serviceContent, B_VERTICAL, B_USE_DEFAULT_SPACING)
 		.SetInsets(B_USE_DEFAULT_SPACING)
-		.Add(statusLabel, 0, 0)
-		.Add(fStatusValueView, 1, 0)
-		.Add(fToggleServiceButton, 2, 0)
-		.Add(urlLabelItem, 0, 1)
-		.Add(urlTextItem, 1, 1)
-		.Add(fCopyUrlButton, 2, 1)
-		.SetColumnWeight(0, 0.0f)
-		.SetColumnWeight(1, 1.0f)
-		.SetColumnWeight(2, 0.0f);
+		.AddGroup(B_HORIZONTAL, B_USE_DEFAULT_SPACING)
+			.Add(statusLabel)
+			.Add(fStatusValueView)
+			.AddGlue()
+			.Add(fToggleServiceButton)
+		.End()
+		.AddGroup(B_HORIZONTAL, B_USE_DEFAULT_SPACING)
+			.Add(urlLabel)
+			.Add(fUrlControl, 1.0f)
+			.Add(fCopyUrlButton)
+		.End();
 	serviceBox->AddChild(serviceContent);
 
 	// --- Options & Security Box ---
 	BBox* optionsBox = new BBox("OptionsBox");
 	optionsBox->SetLabel("Access & Startup");
 
+	BStringView* portLabel = makeRowLabel("PortLabel", "Port:");
 	BString portStr;
 	portStr << fSettings->Port();
-	fPortInput = new BTextControl("PortInput", "Port:", portStr.String(), NULL);
-	fPortInput->SetAlignment(B_ALIGN_RIGHT, B_ALIGN_LEFT);
+	fPortInput = new BTextControl("PortInput", NULL, portStr.String(), NULL);
 	fPortInput->TextView()->SetMaxBytes(5);
-	fPortInput->TextView()->SetExplicitMinSize(BSize(75.0f, B_SIZE_UNSET));
-	fPortInput->TextView()->SetExplicitMaxSize(BSize(90.0f, B_SIZE_UNSET));
+	fPortInput->SetExplicitMinSize(BSize(75.0f, B_SIZE_UNSET));
+	fPortInput->SetExplicitMaxSize(BSize(85.0f, fPortInput->PreferredSize().height));
+	fPortInput->SetExplicitAlignment(BAlignment(B_ALIGN_LEFT, B_ALIGN_VERTICAL_CENTER));
 
 	BStringView* portHint = new BStringView("PortHint", "(default: 8443)");
 	BFont smallFont(be_plain_font);
 	smallFont.SetSize(smallFont.Size() * 0.9f);
 	portHint->SetFont(&smallFont);
+	portHint->SetExplicitAlignment(BAlignment(B_ALIGN_LEFT, B_ALIGN_VERTICAL_CENTER));
 
 	fStartOnBoot = new BCheckBox("StartOnBoot",
 		"Start automatically when Haiku boots", NULL);
@@ -145,40 +152,42 @@ SettingsWindow::SettingsWindow(Settings* settings)
 		"Require a password or PIN to connect", new BMessage(MSG_TOGGLE_AUTH));
 	fRequireAuth->SetValue(fSettings->HasPassword() ? B_CONTROL_ON : B_CONTROL_OFF);
 
-	fPasswordInput = new BTextControl("PasswordInput", "Password / PIN:", "", NULL);
-	fPasswordInput->SetAlignment(B_ALIGN_RIGHT, B_ALIGN_LEFT);
+	BStringView* passLabel = makeRowLabel("PasswordLabel", "Password / PIN:");
+	fPasswordInput = new BTextControl("PasswordInput", NULL, "", NULL);
 	fPasswordInput->TextView()->HideTyping(true);
+	fPasswordInput->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, fPasswordInput->PreferredSize().height));
+	fPasswordInput->SetExplicitAlignment(BAlignment(B_ALIGN_USE_FULL_WIDTH, B_ALIGN_VERTICAL_CENTER));
 
 	fPasswordHintView = new BStringView("PasswordHint", "");
 	fPasswordHintView->SetFont(&smallFont);
 
-	BLayoutItem* portLabelItem = fPortInput->CreateLabelLayoutItem();
-	portLabelItem->SetExplicitMinSize(BSize(labelColWidth, B_SIZE_UNSET));
-	portLabelItem->SetExplicitMaxSize(BSize(labelColWidth, B_SIZE_UNSET));
-
-	BLayoutItem* passLabelItem = fPasswordInput->CreateLabelLayoutItem();
-	passLabelItem->SetExplicitMinSize(BSize(labelColWidth, B_SIZE_UNSET));
-	passLabelItem->SetExplicitMaxSize(BSize(labelColWidth, B_SIZE_UNSET));
-	BLayoutItem* passTextItem = fPasswordInput->CreateTextViewLayoutItem();
-	passTextItem->SetExplicitMaxSize(BSize(B_SIZE_UNLIMITED, B_SIZE_UNSET));
-
 	BView* optionsContent = new BView("OptionsContent", 0);
 	optionsContent->SetViewUIColor(B_PANEL_BACKGROUND_COLOR);
-	BLayoutBuilder::Grid<>(optionsContent, B_USE_DEFAULT_SPACING, B_USE_DEFAULT_SPACING)
+	BLayoutBuilder::Group<>(optionsContent, B_VERTICAL, B_USE_DEFAULT_SPACING)
 		.SetInsets(B_USE_DEFAULT_SPACING)
-		.Add(portLabelItem, 0, 0)
-		.AddGroup(B_HORIZONTAL, B_USE_SMALL_SPACING, 1, 0)
-			.Add(fPortInput->CreateTextViewLayoutItem())
+		.AddGroup(B_HORIZONTAL, B_USE_DEFAULT_SPACING)
+			.Add(portLabel)
+			.Add(fPortInput)
 			.Add(portHint)
 			.AddGlue()
 		.End()
-		.Add(fStartOnBoot, 0, 1, 2, 1)
-		.Add(fRequireAuth, 0, 2, 2, 1)
-		.Add(passLabelItem, 0, 3)
-		.Add(passTextItem, 1, 3)
-		.Add(fPasswordHintView, 1, 4)
-		.SetColumnWeight(0, 0.0f)
-		.SetColumnWeight(1, 1.0f);
+		.AddGroup(B_HORIZONTAL, 0)
+			.Add(fStartOnBoot)
+			.AddGlue()
+		.End()
+		.AddGroup(B_HORIZONTAL, 0)
+			.Add(fRequireAuth)
+			.AddGlue()
+		.End()
+		.AddGroup(B_HORIZONTAL, B_USE_DEFAULT_SPACING)
+			.Add(passLabel)
+			.Add(fPasswordInput, 1.0f)
+		.End()
+		.AddGroup(B_HORIZONTAL, B_USE_DEFAULT_SPACING)
+			.AddStrut(labelColWidth)
+			.Add(fPasswordHintView)
+			.AddGlue()
+		.End();
 	optionsBox->AddChild(optionsContent);
 
 	// General Tab
@@ -192,7 +201,7 @@ SettingsWindow::SettingsWindow(Settings* settings)
 
 	// --- Certificates Tab (Advanced) ---
 	BStringView* certInfo = new BStringView("CertInfo",
-		"Desktop Sharing encrypts connections with HTTPS. You can regenerate or customize the keys below.");
+		"HTTPS encryption keys (self-signed or custom PEM).");
 	certInfo->SetFont(&smallFont);
 
 	fCertView = new BTextView("CertView");
