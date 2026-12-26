@@ -2029,6 +2029,8 @@
             let lastMouseX = 0;
             let lastMouseY = 0;
 
+            let lastButtons = 0;
+
             // Mouse
             const sendMouse = (e) => {
                 const rect = canvas.getBoundingClientRect();
@@ -2037,11 +2039,20 @@
                 const y = (e.clientY - rect.top) / rect.height;
                 lastMouseX = x;
                 lastMouseY = y;
+                lastButtons = e.buttons;
                 sendEvent({ mouse: { x, y, buttons: e.buttons } });
+            };
+            const releaseButtonsIfHeld = () => {
+                if (lastButtons !== 0) {
+                    lastButtons = 0;
+                    sendEvent({ mouse: { x: lastMouseX, y: lastMouseY, buttons: 0 } });
+                }
             };
             canvas.addEventListener('mousemove', e => sendMouse(e, 'move'));
             canvas.addEventListener('mousedown', e => sendMouse(e, 'down'));
             canvas.addEventListener('mouseup', e => sendMouse(e, 'up'));
+            window.addEventListener('mouseup', releaseButtonsIfHeld);
+            window.addEventListener('blur', releaseButtonsIfHeld);
             canvas.addEventListener('contextmenu', e => e.preventDefault());
 
             // Keyboard

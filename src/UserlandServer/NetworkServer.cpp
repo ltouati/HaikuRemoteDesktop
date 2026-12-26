@@ -270,8 +270,19 @@ NetworkServer::_RemoveClientLocked(int32 index) {
     if (client->isWebSocket) {
         if (fWebSocketClientCount > 0)
             fWebSocketClientCount--;
-        if (fWebSocketClientCount == 0 && fTarget.IsValid()) {
-            fTarget.SendMessage(MSG_NO_CLIENTS);
+        if (fWebSocketClientCount == 0) {
+            // Release any mouse buttons that may have been held when the last client disconnected
+            input_packet releasePkt;
+            memset(&releasePkt, 0, sizeof(releasePkt));
+            releasePkt.type = PACKET_MOUSE;
+            releasePkt.data.mouse.x = fLastX;
+            releasePkt.data.mouse.y = fLastY;
+            releasePkt.data.mouse.buttons = 0;
+            WriteInputPacket(&releasePkt, sizeof(releasePkt));
+
+            if (fTarget.IsValid()) {
+                fTarget.SendMessage(MSG_NO_CLIENTS);
+            }
         }
     }
     delete client;
