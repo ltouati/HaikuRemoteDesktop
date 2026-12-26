@@ -20,7 +20,6 @@
 
 #include <cstdio>
 #include <cstring>
-#include <iostream>
 #include <string>
 
 #ifndef PLUGIN_MODE

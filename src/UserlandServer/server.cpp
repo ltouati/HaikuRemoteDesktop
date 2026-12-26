@@ -127,7 +127,8 @@ public:
             return;
         } else {
              BNotification notification(B_INFORMATION_NOTIFICATION);
-             notification.SetTitle("Haiku Remote Desktop");
+             notification.SetGroup("Desktop Sharing");
+             notification.SetTitle("Desktop Sharing");
              BString content;
              content.SetToFormat("Server started.\nListening on port %d", fSettings->Port());
              notification.SetContent(content);

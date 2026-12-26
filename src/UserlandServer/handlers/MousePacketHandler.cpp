@@ -25,6 +25,7 @@ MousePacketHandler::Handle(NetworkServer *server, NetworkServer::ClientState *cl
     driverEvent.data.mouse.wheel_x = InputValidation::ClampWheelDelta(mouse.wheel_x());
     driverEvent.data.mouse.wheel_y = InputValidation::ClampWheelDelta(mouse.wheel_y());
 
+    server->SetCursor(driverEvent.data.mouse.x, driverEvent.data.mouse.y);
     server->WriteInputPacket(&driverEvent, sizeof(driverEvent));
     server->NotifyInputActivity();
 }
