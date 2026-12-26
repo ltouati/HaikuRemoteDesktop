@@ -67,10 +67,10 @@ SettingsWindow::SettingsWindow(Settings* settings)
 
 	auto makeRowLabel = [&](const char* name, const char* text) -> BStringView* {
 		BStringView* lbl = new BStringView(name, text);
-		lbl->SetAlignment(B_ALIGN_RIGHT);
+		lbl->SetAlignment(B_ALIGN_LEFT);
 		lbl->SetExplicitMinSize(BSize(labelColWidth, B_SIZE_UNSET));
 		lbl->SetExplicitMaxSize(BSize(labelColWidth, B_SIZE_UNSET));
-		lbl->SetExplicitAlignment(BAlignment(B_ALIGN_RIGHT, B_ALIGN_VERTICAL_CENTER));
+		lbl->SetExplicitAlignment(BAlignment(B_ALIGN_LEFT, B_ALIGN_VERTICAL_CENTER));
 		return lbl;
 	};
 
