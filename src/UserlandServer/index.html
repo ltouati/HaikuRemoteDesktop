@@ -1226,8 +1226,9 @@
                         }).catch(() => { });
                     }
                 };
-                window.addEventListener('pointerdown', resumeOnGesture, { once: true });
-                window.addEventListener('keydown', resumeOnGesture, { once: true });
+                window.addEventListener('pointerdown', resumeOnGesture, { once: true, capture: true });
+                window.addEventListener('mousedown', resumeOnGesture, { once: true, capture: true });
+                window.addEventListener('keydown', resumeOnGesture, { once: true, capture: true });
             }
             updateAudioVolume();
 
@@ -1302,6 +1303,7 @@
         function toggleAudio() {
             const cb = document.getElementById('opt-audio-enable');
             const enabled = !!(cb && cb.checked);
+            saveSettings();
             if (enabled) {
                 if (!startAudioPlayback()) return;
             } else {

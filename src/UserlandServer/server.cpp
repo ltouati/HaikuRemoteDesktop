@@ -170,6 +170,9 @@ public:
                 break;
             case MSG_NO_CLIENTS:
                 printf("No Clients: Stopping Capture\n");
+                if (fAudioCapture) {
+                    fAudioCapture->SetEnabled(false);
+                }
                 _StopCapture();
                 break;
             case MSG_UPDATE_BITRATE: {
@@ -462,9 +465,6 @@ private:
 
     void _StopCapture() {
         fCapturing = false;
-        if (fAudioCapture) {
-            fAudioCapture->SetEnabled(false);
-        }
         release_sem(fCaptureSem);
         if (fCaptureThread > 0) {
             status_t exitVal;
