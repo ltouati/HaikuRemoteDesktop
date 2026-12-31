@@ -99,6 +99,9 @@ jobs:
     outputs:
       app_version: ${{ steps.meta.outputs.app_version }}
       hpkg_name: ${{ steps.meta.outputs.hpkg_name }}
+    defaults:
+      run:
+        shell: bash
     container:
       image: ghcr.io/renkuos/cross-compiler:x86_64-33d46bf5c300bd34cd07c596431e4545c754ac03@sha256:7bd56609399fe7f34b907ae06d4f42f2eceb1ffe8c0cf5fd749671d8dc376b53
     steps:
