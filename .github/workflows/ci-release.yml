@@ -90,13 +90,20 @@ jobs:
   package:
     name: Cross-Compile & Package Haiku (.hpkg)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 15
     outputs:
       app_version: ${{ steps.meta.outputs.app_version }}
       hpkg_name: ${{ steps.meta.outputs.hpkg_name }}
+    container:
+      image: ghcr.io/renkuos/cross-compiler:x86_64-33d46bf5c300bd34cd07c596431e4545c754ac03@sha256:7bd56609399fe7f34b907ae06d4f42f2eceb1ffe8c0cf5fd749671d8dc376b53
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: '22'
 
       - name: Cache npm dependencies
         id: npm-cache
@@ -105,48 +112,66 @@ jobs:
           path: src/UserlandServer/node_modules
           key: npm-${{ hashFiles('src/UserlandServer/package-lock.json') }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
-      - name: Build Haiku cross-compiler toolchain image
-        uses: docker/build-push-action@v7
+      - name: Cache Haiku devel libraries & protoc
+        id: deps-cache
+        uses: actions/cache@v4
         with:
-          context: .
-          target: toolchain
-          load: true
-          tags: haiku-remote-desktop-builder:toolchain
-          cache-from: type=gha,scope=toolchain
-          cache-to: type=gha,mode=max,scope=toolchain
+          path: .ci-haiku-deps
+          key: haiku-deps-v1-vpx1.16.0-ssl3.5.10-pb3.20.1-x264-20220222
 
-      - name: Build & Package .hpkg
+      - name: Fetch Haiku devel libraries & protoc (cache miss)
+        if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
+          mkdir -p .ci-haiku-deps/sys .ci-haiku-deps/protoc /tmp/dl
+          cd /tmp/dl
+          for pkg in \
+            libvpx1.16-1.16.0-1-x86_64.hpkg \
+            libvpx1.16_devel-1.16.0-1-x86_64.hpkg \
+            openssl3-3.5.10-1-x86_64.hpkg \
+            openssl3_devel-3.5.10-1-x86_64.hpkg \
+            protobuf-3.20.1-1-x86_64.hpkg \
+            protobuf_devel-3.20.1-1-x86_64.hpkg \
+            x264-20220222-1-x86_64.hpkg \
+            x264_devel-20220222-1-x86_64.hpkg; do
+            wget -q "https://eu.hpkg.haiku-os.org/haikuports/master/x86_64/current/packages/${pkg}"
+            package extract -C "${GITHUB_WORKSPACE}/.ci-haiku-deps/sys" "$pkg"
+            rm -f "$pkg"
+          done
+          wget -q "https://github.com/protocolbuffers/protobuf/releases/download/v3.20.1/protoc-3.20.1-linux-x86_64.zip"
+          unzip -q protoc-3.20.1-linux-x86_64.zip -d "${GITHUB_WORKSPACE}/.ci-haiku-deps/protoc"
+          rm -rf /tmp/dl
+
+      - name: Build & Package .hpkg
+        env:
+          HAIKU_INSTALL_DIR: /boot/system
+        run: |
+          set -euo pipefail
+          export PATH="/tools/cross-tools-x86_64/bin:$PATH"
+          mkdir -p /boot /tmp/haiku/data/system dist-release
+          ln -sfn /system /boot/system
+          cp -a .ci-haiku-deps/sys/. /system/
           if [[ "${{ steps.npm-cache.outputs.cache-hit }}" == "true" ]]; then
             touch src/UserlandServer/node_modules/.install-stamp
           fi
-          mkdir -p dist-release
-          docker run --rm \
-            -v "${PWD}:/work" \
-            -v "${PWD}/dist-release:/out" \
-            haiku-remote-desktop-builder:toolchain \
-            bash -c '
-              set -euo pipefail
-              mkdir -p /tmp/build && cd /tmp/build
-              cmake /work \
-                -DCMAKE_BUILD_TYPE=Release \
-                -DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE \
-                -GNinja \
-                -DProtobuf_PROTOC_EXECUTABLE=/usr/local/bin/protoc \
-                -DRELEASE_MODE=ON
-              ninja package_haiku
-              PKG_LIST=$(package list -a /tmp/build/HaikuRemoteDesktop-*.hpkg)
-              for req in "<BEOS:APP_FLAGS" "<BEOS:APP_SIG" "<BEOS:ICON" "Remote Desktop"; do
-                echo "$PKG_LIST" | grep -Fq "$req" || { echo "Missing required package entry/attr: $req" >&2; exit 1; }
-              done
-              cp -v /tmp/build/HaikuRemoteDesktop-*.hpkg /out/
-            '
-          (cd dist-release && HPKG=$(basename HaikuRemoteDesktop-*.hpkg) && sha256sum "${HPKG}" > "${HPKG}.sha256" && cp "${HPKG}.sha256" SHA256SUMS.txt)
-          cat dist-release/SHA256SUMS.txt
+          mkdir -p /tmp/build && cd /tmp/build
+          cmake "${GITHUB_WORKSPACE}" \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_TOOLCHAIN_FILE="${GITHUB_WORKSPACE}/Toolchain.cmake" \
+            -GNinja \
+            -DProtobuf_PROTOC_EXECUTABLE="${GITHUB_WORKSPACE}/.ci-haiku-deps/protoc/bin/protoc" \
+            -DRELEASE_MODE=ON
+          ninja package_haiku
+          PKG_LIST=$(package list -a /tmp/build/HaikuRemoteDesktop-*.hpkg)
+          for req in "<BEOS:APP_FLAGS" "<BEOS:APP_SIG" "<BEOS:ICON" "Remote Desktop"; do
+            echo "$PKG_LIST" | grep -Fq "$req" || { echo "Missing required package entry/attr: $req" >&2; exit 1; }
+          done
+          cp -v /tmp/build/HaikuRemoteDesktop-*.hpkg "${GITHUB_WORKSPACE}/dist-release/"
+          cd "${GITHUB_WORKSPACE}/dist-release"
+          HPKG=$(basename HaikuRemoteDesktop-*.hpkg)
+          sha256sum "${HPKG}" > "${HPKG}.sha256"
+          cp "${HPKG}.sha256" SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Extract Package Metadata
         id: meta
