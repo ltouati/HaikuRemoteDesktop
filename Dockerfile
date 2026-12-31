@@ -1,5 +1,5 @@
 # Use the official Haiku cross-compiler image
-FROM haiku/cross-compiler:x86_64-r1beta4
+FROM haiku/cross-compiler:x86_64-r1beta4 AS toolchain
 
 # 1. Update the base Linux environment
 USER root
@@ -50,8 +50,10 @@ COPY Toolchain.cmake /toolchain.cmake
 ENV CMAKE_TOOLCHAIN_FILE=/toolchain.cmake
 ENV HAIKU_INSTALL_DIR=/boot/system
 RUN mkdir -p /tmp/haiku/data/system
-# 4. Copy source code
 WORKDIR /work
+
+# Final stage for standalone local builds (`docker build .`)
+FROM toolchain AS release
 COPY . .
 
 # 5. Define build command
