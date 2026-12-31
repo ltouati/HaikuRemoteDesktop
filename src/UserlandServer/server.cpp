@@ -13,6 +13,7 @@
 #include "InputDriverManager.h"
 #include "NetworkUtils.h"
 #include "InputValidation.h"
+#include "KmsCropUtils.h"
 #include <Screen.h>
 #include <Clipboard.h>
 #include <Bitmap.h>
@@ -429,6 +430,46 @@ private:
         return B_OK;
     }
 
+    BString _BuildInitConfig(const NormalizedRect &contentRect) const {
+        uint32_t hwMask = fVideoEncoder->GetVenusCodecMask();
+        BString hwCodecs("[");
+        bool firstHw = true;
+        auto appendCodec = [&](uint32_t bit, const char *name) {
+            if ((hwMask & (1U << bit)) != 0) {
+                if (!firstHw) hwCodecs << ",";
+                hwCodecs << "\"" << name << "\"";
+                firstHw = false;
+            }
+        };
+        appendCodec(1, "h264");
+        appendCodec(2, "hevc");
+        appendCodec(3, "vp9");
+        appendCodec(4, "av1");
+        hwCodecs << "]";
+
+        int32 encW = fVideoEncoder->EncodedWidth();
+        int32 encH = fVideoEncoder->EncodedHeight();
+        if (encW <= 0) encW = fScreenCapture->Width();
+        if (encH <= 0) encH = fScreenCapture->Height();
+
+        BString config;
+        config << "{\"type\": \"init\", \"width\": " << encW
+                << ", \"height\": " << encH
+                << ", \"codec\": \"" << fVideoEncoder->GetCodecName() << "\""
+                << ", \"backend\": \"" << fVideoEncoder->GetBackendName() << "\""
+                << ", \"kmsCapture\": " << (fVideoEncoder->UsesKmsCapture() ? "true" : "false")
+                << ", \"hwCodecs\": " << hwCodecs;
+        if (!contentRect.IsFullFrame()) {
+            char rectBuf[160];
+            snprintf(rectBuf, sizeof(rectBuf),
+                     ", \"contentRect\": {\"x\": %.6f, \"y\": %.6f, \"w\": %.6f, \"h\": %.6f}",
+                     contentRect.x, contentRect.y, contentRect.w, contentRect.h);
+            config << rectBuf;
+        }
+        config << "}";
+        return config;
+    }
+
     void _StartCapture() {
         _StopCapture();
 
@@ -462,36 +503,9 @@ private:
         fFrameCount = 0;
         atomic_set(&fForceNextKeyframe, 1);
 
-        // Build hardware codec list for UI
-        uint32_t hwMask = fVideoEncoder->GetVenusCodecMask();
-        BString hwCodecs("[");
-        bool firstHw = true;
-        auto appendCodec = [&](uint32_t bit, const char *name) {
-            if ((hwMask & (1U << bit)) != 0) {
-                if (!firstHw) hwCodecs << ",";
-                hwCodecs << "\"" << name << "\"";
-                firstHw = false;
-            }
-        };
-        appendCodec(1, "h264");
-        appendCodec(2, "hevc");
-        appendCodec(3, "vp9");
-        appendCodec(4, "av1");
-        hwCodecs << "]";
-
         // Send Init Config to Client BEFORE starting capture thread so frames never precede init
-        int32 encW = fVideoEncoder->EncodedWidth();
-        int32 encH = fVideoEncoder->EncodedHeight();
-        if (encW <= 0) encW = fScreenCapture->Width();
-        if (encH <= 0) encH = fScreenCapture->Height();
-
-        BString config;
-        config << "{\"type\": \"init\", \"width\": " << encW
-                << ", \"height\": " << encH
-                << ", \"codec\": \"" << fVideoEncoder->GetCodecName() << "\""
-                << ", \"backend\": \"" << fVideoEncoder->GetBackendName() << "\""
-                << ", \"kmsCapture\": " << (fVideoEncoder->UsesKmsCapture() ? "true" : "false")
-                << ", \"hwCodecs\": " << hwCodecs << "}";
+        NormalizedRect fullRect = {0.0, 0.0, 1.0, 1.0};
+        BString config = _BuildInitConfig(fullRect);
 
         uint8 headerBuf[16];
         size_t headerLen = NetworkUtils::MakeWebSocketHeader(config.Length(), headerBuf, 0x01); // 0x01 = Text
@@ -525,6 +539,7 @@ private:
         atomic_set(&fInputActive, 0);
         bigtime_t nextFrameTime = system_time();
         bool lastFrameChanged = true;
+        bool kmsContentRectResolved = false;
 
         while (fCapturing && !fTerminating) {
             if (atomic_get_and_set(&fInputActive, 0) != 0) {
@@ -608,6 +623,39 @@ private:
                 printf("KMS source resized to %" B_PRId32 "x%" B_PRId32 ", restarting encoder\n", newW, newH);
                 PostMessage(MSG_KMS_RESIZE);
                 break;
+            }
+
+            if (kmsCapture && !kmsContentRectResolved) {
+                int32 actualW = fVideoEncoder->KmsActualWidth();
+                int32 actualH = fVideoEncoder->KmsActualHeight();
+                if (actualW > 0 && actualH > 0) {
+                    kmsContentRectResolved = true;
+                    NormalizedRect rect = ComputeKmsContentRect(
+                        fScreenCapture->Width(), fScreenCapture->Height(),
+                        actualW, actualH);
+                    if (!rect.IsFullFrame()) {
+                        printf("KMS aspect mismatch (BScreen %" B_PRId32 "x%" B_PRId32
+                               " vs scanout %" B_PRId32 "x%" B_PRId32
+                               "): cropping contentRect=(%.4f, %.4f, %.4f, %.4f)\n",
+                               fScreenCapture->Width(), fScreenCapture->Height(),
+                               actualW, actualH, rect.x, rect.y, rect.w, rect.h);
+                        fflush(stdout);
+
+                        BString welcome = _BuildInitConfig(rect);
+                        fNetworkServer->SetWelcomeMessage(welcome.String(), welcome.Length());
+
+                        char rectMsg[192];
+                        int rectLen = snprintf(rectMsg, sizeof(rectMsg),
+                            "{\"type\": \"content_rect\", \"x\": %.6f, \"y\": %.6f, \"w\": %.6f, \"h\": %.6f}",
+                            rect.x, rect.y, rect.w, rect.h);
+                        if (rectLen > 0 && (size_t)rectLen < sizeof(rectMsg)) {
+                            uint8 rectHdr[16];
+                            size_t rectHdrLen = NetworkUtils::MakeWebSocketHeader(
+                                (size_t)rectLen, rectHdr, 0x01);
+                            fNetworkServer->Broadcast(rectHdr, rectHdrLen, rectMsg, (size_t)rectLen);
+                        }
+                    }
+                }
             }
 
             if (fVideoEncoder->LastFrameUnchanged()) {

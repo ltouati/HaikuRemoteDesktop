@@ -935,10 +935,54 @@
             connect();
         }
 
+        let contentRect = { x: 0, y: 0, w: 1, h: 1 };
+
+        function normalizeContentRect(rect) {
+            if (!rect || typeof rect !== 'object') {
+                return { x: 0, y: 0, w: 1, h: 1 };
+            }
+            const x = Number(rect.x);
+            const y = Number(rect.y);
+            const w = Number(rect.w);
+            const h = Number(rect.h);
+            if (!Number.isFinite(x) || !Number.isFinite(y) ||
+                !Number.isFinite(w) || !Number.isFinite(h) ||
+                x < 0 || y < 0 || w <= 0 || h <= 0 ||
+                x >= 1 || y >= 1) {
+                return { x: 0, y: 0, w: 1, h: 1 };
+            }
+            return {
+                x,
+                y,
+                w: Math.min(w, 1 - x),
+                h: Math.min(h, 1 - y)
+            };
+        }
+
+        function computeSourceCropRect(srcW, srcH, rect) {
+            const r = normalizeContentRect(rect);
+            if (!(srcW > 0) || !(srcH > 0)) {
+                return null;
+            }
+            return {
+                sx: r.x * srcW,
+                sy: r.y * srcH,
+                sw: r.w * srcW,
+                sh: r.h * srcH
+            };
+        }
+
         // Rendering Loop
         function drawFrame() {
             if (canvas.width > 0 && canvas.height > 0) {
-                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                const srcW = video.videoWidth || canvas.width;
+                const srcH = video.videoHeight || canvas.height;
+                const crop = computeSourceCropRect(srcW, srcH, contentRect);
+                if (crop) {
+                    ctx.drawImage(video, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, canvas.width, canvas.height);
+                } else {
+                    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                }
                 frameCounter++;
             }
         }
@@ -1499,7 +1543,14 @@
                 output: (frame) => {
                     try {
                         if (canvas.width > 0 && canvas.height > 0) {
-                            ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+                            const srcW = frame.displayWidth || frame.codedWidth || canvas.width;
+                            const srcH = frame.displayHeight || frame.codedHeight || canvas.height;
+                            const crop = computeSourceCropRect(srcW, srcH, contentRect);
+                            if (crop) {
+                                ctx.drawImage(frame, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, canvas.width, canvas.height);
+                            } else {
+                                ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
+                            }
                             frameCounter++;
                         }
                     } finally {
@@ -1726,6 +1777,7 @@
                     if (config && config.type === "init") {
                         window.width = config.width;
                         window.height = config.height;
+                        contentRect = normalizeContentRect(config.contentRect);
                         frameCount = 0;
                         startTime = 0;
                         lastTimecode = -1;
@@ -1737,6 +1789,8 @@
                             canvas.classList.add('cursor-none');
                         }
                         initMediaSource(config.codec || "h264", config.backend || "");
+                    } else if (config && config.type === "content_rect") {
+                        contentRect = normalizeContentRect(config);
                     }
                 } else {
                     const raw = new Uint8Array(e.data);

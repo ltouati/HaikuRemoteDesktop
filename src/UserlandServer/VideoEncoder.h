@@ -41,6 +41,8 @@ public:
     bool HasPendingResize(int32 *outWidth, int32 *outHeight) const;
     int32 EncodedWidth() const { return fUseVenus ? fVenusEncoder.EncWidth() : fEncWidth; }
     int32 EncodedHeight() const { return fUseVenus ? fVenusEncoder.EncHeight() : fEncHeight; }
+    int32 KmsActualWidth() const { return UsesKmsCapture() ? fVenusEncoder.ActualWidth() : 0; }
+    int32 KmsActualHeight() const { return UsesKmsCapture() ? fVenusEncoder.ActualHeight() : 0; }
     uint32_t GetVenusCodecMask() const { return fVenusEncoder.SupportedCodecMask(); }
 
     // H.264 Specific

@@ -64,6 +64,10 @@ jobs:
             -Isrc/RenkuShell tests/renku_plugin_test.cpp -o /tmp/hrd_t6
           /tmp/hrd_t6
 
+          g++ -std=c++17 -O1 -g -fsanitize=address,undefined -Wall -Wextra -Werror \
+            -Isrc/UserlandServer tests/kms_crop_unit_test.cpp -o /tmp/hrd_t7
+          /tmp/hrd_t7
+
           python3 scripts/embed-rdef.py --self-test
 
           node -e 'JSON.parse(require("fs").readFileSync("src/RenkuShell/desktop-sharing.json","utf8")); console.log("[PASS] desktop-sharing.json valid");'
@@ -74,6 +78,7 @@ jobs:
           node tests/test_client_audio.js
           node tests/test_client_clipboard.js
           node tests/test_client_hardening.js
+          node tests/test_client_kms_crop.js
 
           node -e '
             const fs = require("fs");
