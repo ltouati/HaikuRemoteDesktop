@@ -134,7 +134,7 @@ jobs:
               done
               cp -v /work/build/HaikuRemoteDesktop-*.hpkg /out/
             '
-          (cd dist-release && sha256sum HaikuRemoteDesktop-*.hpkg > SHA256SUMS.txt)
+          (cd dist-release && HPKG=$(basename HaikuRemoteDesktop-*.hpkg) && sha256sum "${HPKG}" > "${HPKG}.sha256" && cp "${HPKG}.sha256" SHA256SUMS.txt)
           cat dist-release/SHA256SUMS.txt
 
       - name: Extract Package Metadata
@@ -151,6 +151,7 @@ jobs:
           name: haiku-remote-desktop-hpkg
           path: |
             dist-release/HaikuRemoteDesktop-*.hpkg
+            dist-release/HaikuRemoteDesktop-*.hpkg.sha256
             dist-release/SHA256SUMS.txt
           retention-days: 14
 
@@ -192,7 +193,7 @@ jobs:
             TAG="${INPUT_TAG}"
             IS_PRERELEASE=false
           else
-            TAG="v${APP_VERSION}"
+            TAG="v${APP_VERSION%%-*}"
             IS_PRERELEASE=false
           fi
 
@@ -222,11 +223,13 @@ jobs:
               --notes-file release-notes.md
             gh release upload "${TAG}" \
               "dist-release/${HPKG_NAME}" \
+              "dist-release/${HPKG_NAME}.sha256" \
               "dist-release/SHA256SUMS.txt" \
               --clobber
           else
             gh release create "${TAG}" \
               "dist-release/${HPKG_NAME}" \
+              "dist-release/${HPKG_NAME}.sha256" \
               "dist-release/SHA256SUMS.txt" \
               --target "${GITHUB_SHA}" \
               --title "Remote Desktop ${TAG}" \
