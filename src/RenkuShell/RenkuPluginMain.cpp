@@ -28,7 +28,7 @@
 
 static const char *kServerSignature = "application/x-vnd.Haiku-ScreenCaster";
 static const char *kServerBinaryPath = "/boot/system/apps/HaikuRemoteDesktop/HaikuRemoteDesktop";
-static const char *kPrefsBinaryPath = "/boot/system/preferences/HaikuRemoteDesktopPreferences";
+static const char *kPrefsBinaryPath = "/boot/system/preferences/Remote Desktop";
 static const uint32 kMsgQueryStatus = 'QSTS';
 
 struct ServerStatus {

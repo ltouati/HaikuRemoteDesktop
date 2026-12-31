@@ -965,8 +965,8 @@ NetworkServer::_HandleFileUpload(ClientState *client, const BString &query,
     close(fd);
 
     BNotification notif(B_INFORMATION_NOTIFICATION);
-    notif.SetGroup("Desktop Sharing");
-    notif.SetTitle("Desktop Sharing");
+    notif.SetGroup("Remote Desktop");
+    notif.SetTitle("Remote Desktop");
     BString content;
     content.SetToFormat("File received:\n%s", fullPath.c_str());
     notif.SetContent(content);
@@ -1212,7 +1212,7 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *headerData, size_t he
 
                 if (fFailedAuthCount == 5) {
                     BNotification alertNotif(B_IMPORTANT_NOTIFICATION);
-                    alertNotif.SetGroup("Desktop Sharing");
+                    alertNotif.SetGroup("Remote Desktop");
                     alertNotif.SetTitle("Login temporarily locked");
                     BString alertBody;
                     alertBody.SetToFormat("Too many invalid password attempts from %s.",
@@ -1300,7 +1300,7 @@ NetworkServer::_ParseHTTP(ClientState *client, const char *headerData, size_t he
         }
 
         BNotification connNotif(B_INFORMATION_NOTIFICATION);
-        connNotif.SetGroup("Desktop Sharing");
+        connNotif.SetGroup("Remote Desktop");
         connNotif.SetTitle("Remote session started");
         BString connBody;
         int32 activeCount = fWebSocketClientCount.load();

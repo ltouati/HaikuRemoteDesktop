@@ -46,7 +46,7 @@ AudioCaptureNode::NodeRegistered() {
     fInput.destination.id = 0;
     fInput.format.type = B_MEDIA_RAW_AUDIO;
     fInput.format.u.raw_audio = media_raw_audio_format::wildcard;
-    strlcpy(fInput.name, "Desktop Sharing Audio In", sizeof(fInput.name));
+    strlcpy(fInput.name, "Remote Desktop Audio In", sizeof(fInput.name));
 }
 
 void

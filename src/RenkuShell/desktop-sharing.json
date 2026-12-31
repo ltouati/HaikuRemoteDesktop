@@ -1,7 +1,7 @@
 {
   "rules": [
     {
-      "match_group": "Desktop Sharing",
+      "match_group": "Remote Desktop",
       "match_title_contains": "started",
       "accent": "#2563eb",
       "badge": "LIVE",
@@ -11,12 +11,12 @@
         {
           "id": "open-prefs",
           "label": "Preferences",
-          "open_app": "/boot/system/preferences/HaikuRemoteDesktopPreferences"
+          "open_app": "/boot/system/preferences/Remote Desktop"
         }
       ]
     },
     {
-      "match_group": "Desktop Sharing",
+      "match_group": "Remote Desktop",
       "match_title_contains": "locked",
       "accent": "#dc2626",
       "badge": "SECURITY",
@@ -26,12 +26,12 @@
         {
           "id": "open-prefs",
           "label": "Security Settings",
-          "open_app": "/boot/system/preferences/HaikuRemoteDesktopPreferences"
+          "open_app": "/boot/system/preferences/Remote Desktop"
         }
       ]
     },
     {
-      "match_group": "Desktop Sharing",
+      "match_group": "Remote Desktop",
       "match_content_contains": "File received",
       "accent": "#16a34a",
       "badge": "FILE",

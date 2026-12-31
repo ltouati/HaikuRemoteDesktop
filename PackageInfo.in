@@ -26,6 +26,7 @@ licenses "MIT"
 provides {
 	HaikuRemoteDesktop = @APP_VERSION@
 	app:ScreenServer = @APP_VERSION@
+	app:RemoteDesktop = @APP_VERSION@
 	app:HaikuRemoteDesktopPreferences = @APP_VERSION@
 }
 

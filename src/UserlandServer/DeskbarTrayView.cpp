@@ -16,7 +16,7 @@ const char *kDeskbarTrayItemName = "DesktopSharingTray";
 namespace {
 
 const char *kServerSignature = "application/x-vnd.Haiku-ScreenCaster";
-const char *kPreferencesPath = "/boot/system/preferences/HaikuRemoteDesktopPreferences";
+const char *kPreferencesPath = "/boot/system/preferences/Remote Desktop";
 
 enum {
     MSG_TRAY_POLL = 'trpl',
@@ -162,11 +162,11 @@ DeskbarTrayView::MessageReceived(BMessage *msg) {
             if (changed) {
                 BString tip;
                 if (fViewerCount > 0) {
-                    tip.SetToFormat("Desktop Sharing — %ld viewer%s connected\n%s",
+                    tip.SetToFormat("Remote Desktop — %ld viewer%s connected\n%s",
                                     (long)fViewerCount, fViewerCount == 1 ? "" : "s",
                                     fLanUrl.String());
                 } else {
-                    tip.SetToFormat("Desktop Sharing — Idle\n%s", fLanUrl.String());
+                    tip.SetToFormat("Remote Desktop — Idle\n%s", fLanUrl.String());
                 }
                 SetToolTip(tip.String());
                 Invalidate();
@@ -214,10 +214,10 @@ DeskbarTrayView::_ShowContextMenu(BPoint screenPoint) {
 
     BString statusText;
     if (fViewerCount > 0) {
-        statusText.SetToFormat("Desktop Sharing — Active (%ld viewer%s)",
+        statusText.SetToFormat("Remote Desktop — Active (%ld viewer%s)",
                                (long)fViewerCount, fViewerCount == 1 ? "" : "s");
     } else {
-        statusText = "Desktop Sharing — Idle";
+        statusText = "Remote Desktop — Idle";
     }
     BMenuItem *header = new BMenuItem(statusText.String(), nullptr);
     header->SetEnabled(false);
@@ -227,10 +227,10 @@ DeskbarTrayView::_ShowContextMenu(BPoint screenPoint) {
     BString copyLabel;
     copyLabel.SetToFormat("Copy URL (%s)", fLanUrl.String());
     menu->AddItem(new BMenuItem(copyLabel.String(), new BMessage(MSG_TRAY_COPY_URL)));
-    menu->AddItem(new BMenuItem("Desktop Sharing Preferences...",
+    menu->AddItem(new BMenuItem("Remote Desktop Preferences...",
                                 new BMessage(MSG_TRAY_OPEN_PREFS)));
     menu->AddSeparatorItem();
-    menu->AddItem(new BMenuItem("Quit Desktop Sharing", new BMessage(MSG_TRAY_QUIT)));
+    menu->AddItem(new BMenuItem("Quit Remote Desktop", new BMessage(MSG_TRAY_QUIT)));
 
     menu->SetTargetForItems(this);
     menu->SetAsyncAutoDestruct(true);

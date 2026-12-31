@@ -127,8 +127,8 @@ public:
             return;
         } else {
              BNotification notification(B_INFORMATION_NOTIFICATION);
-             notification.SetGroup("Desktop Sharing");
-             notification.SetTitle("Desktop Sharing");
+             notification.SetGroup("Remote Desktop");
+             notification.SetTitle("Remote Desktop");
              BString content;
              content.SetToFormat("Server started.\nListening on port %d", fSettings->Port());
              notification.SetContent(content);
@@ -369,8 +369,8 @@ public:
                  fNetworkThread = -1;
              }
              BNotification notification(B_INFORMATION_NOTIFICATION);
-             notification.SetGroup("Desktop Sharing");
-             notification.SetTitle("Desktop Sharing");
+             notification.SetGroup("Remote Desktop");
+             notification.SetTitle("Remote Desktop");
              BString content;
              content.SetToFormat("Server restarted.\nListening on port %d", fSettings->Port());
              notification.SetContent(content);

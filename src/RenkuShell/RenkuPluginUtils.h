@@ -67,7 +67,7 @@ BuildControlCenterToggleJson(bool running, int32_t clients, uint16_t port,
     }
 
     return std::string("{\"id\":\"desktop-sharing-toggle\",\"kind\":\"toggle\",")
-         + "\"title\":\"Desktop Sharing\","
+         + "\"title\":\"Remote Desktop\","
          + "\"subtitle\":\"" + JsonEscape(subtitle) + "\","
          + "\"icon\":\"video\","
          + "\"active\":" + (running ? "true" : "false") + ","
@@ -95,7 +95,7 @@ BuildTodayCardJson(bool running, int32_t clients, const std::string &url,
     std::string accent = "#2563eb";
     if (!running) {
         valueLabel = "Off";
-        subtitle = "Click to open Desktop Sharing settings";
+        subtitle = "Click to open Remote Desktop settings";
     } else if (clients > 0) {
         valueLabel = std::to_string(clients) + " live";
         subtitle = FormatCodecUpper(codec) + " \xC2\xB7 " + (url.empty() ? "Active session" : url);
@@ -106,7 +106,7 @@ BuildTodayCardJson(bool running, int32_t clients, const std::string &url,
     }
 
     return std::string("{\"id\":\"desktop-sharing-today\",\"kind\":\"action\",\"surface\":\"today\",")
-         + "\"title\":\"Desktop Sharing\","
+         + "\"title\":\"Remote Desktop\","
          + "\"subtitle\":\"" + JsonEscape(subtitle) + "\","
          + "\"icon\":\"video\","
          + "\"value_label\":\"" + JsonEscape(valueLabel) + "\","
@@ -227,9 +227,10 @@ CustomizeNotificationsJson(const std::string &stdinJson) {
         std::string tLow = ToLowerAscii(title);
         std::string cLow = ToLowerAscii(content);
 
-        bool isOurs = (gLow == "desktop sharing"
-                    || tLow.find("desktop sharing") != std::string::npos
-                    || tLow.find("haiku remote desktop") != std::string::npos);
+        bool isOurs = (gLow == "remote desktop"
+                    || gLow == "desktop sharing"
+                    || tLow.find("remote desktop") != std::string::npos
+                    || tLow.find("desktop sharing") != std::string::npos);
         if (!isOurs) continue;
 
         std::string item;

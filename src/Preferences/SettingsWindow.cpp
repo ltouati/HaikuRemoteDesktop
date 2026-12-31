@@ -36,7 +36,7 @@ static const char* kServerBinaryPath = "/boot/system/apps/HaikuRemoteDesktop/Hai
 
 
 SettingsWindow::SettingsWindow(Settings* settings)
-	: BWindow(BRect(100, 100, 580, 440), "Desktop Sharing", B_TITLED_WINDOW,
+	: BWindow(BRect(100, 100, 580, 440), "Remote Desktop", B_TITLED_WINDOW,
 		B_NOT_ZOOMABLE | B_AUTO_UPDATE_SIZE_LIMITS),
 	  fSettings(settings),
 	  fStatusValueView(NULL),
@@ -382,7 +382,7 @@ void SettingsWindow::MessageReceived(BMessage* msg) {
 			BMessenger srv(kServerSignature);
 			if (srv.IsValid()) {
 				srv.SendMessage(B_QUIT_REQUESTED);
-				_ShowFeedback("Stopping Desktop Sharing...");
+				_ShowFeedback("Stopping Remote Desktop...");
 			} else {
 				entry_ref ref;
 				if (get_ref_for_path(kServerBinaryPath, &ref) == B_OK) {
@@ -390,7 +390,7 @@ void SettingsWindow::MessageReceived(BMessage* msg) {
 				} else {
 					be_roster->Launch(kServerSignature);
 				}
-				_ShowFeedback("Starting Desktop Sharing...");
+				_ShowFeedback("Starting Remote Desktop...");
 			}
 			snooze(300000);
 			_UpdateServiceStatus();

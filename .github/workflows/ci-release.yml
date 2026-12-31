@@ -64,6 +64,8 @@ jobs:
             -Isrc/RenkuShell tests/renku_plugin_test.cpp -o /tmp/hrd_t6
           /tmp/hrd_t6
 
+          python3 scripts/embed-rdef.py --self-test
+
           node -e 'JSON.parse(require("fs").readFileSync("src/RenkuShell/desktop-sharing.json","utf8")); console.log("[PASS] desktop-sharing.json valid");'
 
           node tests/test_client_modifiers.js
@@ -124,9 +126,12 @@ jobs:
                 -DCMAKE_TOOLCHAIN_FILE=$CMAKE_TOOLCHAIN_FILE \
                 -GNinja \
                 -DProtobuf_PROTOC_EXECUTABLE=/usr/local/bin/protoc \
-                -DRELEASE_MODE=ON \
-                -DRC_COMPILER=OFF
+                -DRELEASE_MODE=ON
               ninja package_haiku
+              PKG_LIST=$(package list -a /work/build/HaikuRemoteDesktop-*.hpkg)
+              for req in "<BEOS:APP_FLAGS" "<BEOS:APP_SIG" "<BEOS:ICON" "Remote Desktop"; do
+                echo "$PKG_LIST" | grep -Fq "$req" || { echo "Missing required package entry/attr: $req" >&2; exit 1; }
+              done
               cp -v /work/build/HaikuRemoteDesktop-*.hpkg /out/
             '
           (cd dist-release && sha256sum HaikuRemoteDesktop-*.hpkg > SHA256SUMS.txt)
@@ -204,7 +209,7 @@ jobs:
           SHA256_LINE=$(cat dist-release/SHA256SUMS.txt)
 
           {
-            printf '# Desktop Sharing (HaikuRemoteDesktop) %s\n\n' "${TAG}"
+            printf '# Remote Desktop (HaikuRemoteDesktop) %s\n\n' "${TAG}"
             printf 'High-performance remote desktop server for Haiku / RenkuOS with Reverse-Venus VA-API hardware encoding, WebCodecs video, Opus system audio streaming, `/boot/home` file transfer, bidirectional PNG/text clipboard sync, and a compact Deskbar tray replicant.\n\n'
             printf '## %s\n%s\n\n' "${RANGE_LABEL}" "${COMMIT_LOG}"
             printf '## Package & Installation (Haiku x86_64)\n```sh\npkgman install -y %s\n```\n\n' "${HPKG_NAME}"
@@ -213,7 +218,7 @@ jobs:
 
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release edit "${TAG}" \
-              --title "Desktop Sharing ${TAG}" \
+              --title "Remote Desktop ${TAG}" \
               --notes-file release-notes.md
             gh release upload "${TAG}" \
               "dist-release/${HPKG_NAME}" \
@@ -224,6 +229,6 @@ jobs:
               "dist-release/${HPKG_NAME}" \
               "dist-release/SHA256SUMS.txt" \
               --target "${GITHUB_SHA}" \
-              --title "Desktop Sharing ${TAG}" \
+              --title "Remote Desktop ${TAG}" \
               --notes-file release-notes.md
           fi

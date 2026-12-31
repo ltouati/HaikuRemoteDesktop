@@ -73,19 +73,34 @@ add_custom_command(
 
 # Build the C++ Screen Server
 
-# Haiku Resources (attaches B_BACKGROUND_APP, "Desktop Sharing" info, and vector icon)
+# Haiku Resources (attaches B_BACKGROUND_APP, "Remote Desktop" info, and BeOS vector icon)
 if (NOT CMAKE_CROSSCOMPILING)
     find_program(RC_COMPILER rc)
     find_program(XRES_TOOL xres)
+    find_program(RESATTR_TOOL resattr)
 endif ()
+find_program(PYTHON3_EXECUTABLE python3)
+
+set(SERVER_RDEF "${CMAKE_CURRENT_SOURCE_DIR}/HaikuRemoteDesktop.rdef")
+set(PREFS_RDEF "${CMAKE_CURRENT_SOURCE_DIR}/../Preferences/RemoteDesktopPreferences.rdef")
+set(EMBED_RDEF_SCRIPT "${CMAKE_SOURCE_DIR}/scripts/embed-rdef.py")
+
 if (RC_COMPILER AND XRES_TOOL)
     add_custom_command(
             OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc
-            COMMAND ${RC_COMPILER} -o ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc ${CMAKE_CURRENT_SOURCE_DIR}/HaikuRemoteDesktop.rdef
-            DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/HaikuRemoteDesktop.rdef
+            COMMAND ${RC_COMPILER} -o ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc ${SERVER_RDEF}
+            DEPENDS ${SERVER_RDEF}
             COMMENT "Compiling HaikuRemoteDesktop.rdef"
     )
     add_custom_target(screen_server_rsrc DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc)
+
+    add_custom_command(
+            OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/RemoteDesktopPreferences.rsrc
+            COMMAND ${RC_COMPILER} -o ${CMAKE_CURRENT_BINARY_DIR}/RemoteDesktopPreferences.rsrc ${PREFS_RDEF}
+            DEPENDS ${PREFS_RDEF}
+            COMMENT "Compiling RemoteDesktopPreferences.rdef"
+    )
+    add_custom_target(prefs_rsrc DEPENDS ${CMAKE_CURRENT_BINARY_DIR}/RemoteDesktopPreferences.rsrc)
 endif ()
 
 add_executable(screen_server
@@ -141,7 +156,19 @@ if (RC_COMPILER AND XRES_TOOL)
     add_dependencies(screen_server screen_server_rsrc)
     add_custom_command(TARGET screen_server POST_BUILD
             COMMAND ${XRES_TOOL} -o $<TARGET_FILE:screen_server> ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc
-            COMMENT "Attaching Haiku resources (B_BACKGROUND_APP / Desktop Sharing) to screen_server"
+            COMMENT "Attaching Haiku resources (B_BACKGROUND_APP / Remote Desktop) to screen_server"
+    )
+    if (RESATTR_TOOL)
+        add_custom_command(TARGET screen_server POST_BUILD
+                COMMAND ${RESATTR_TOOL} -O -o $<TARGET_FILE:screen_server> ${CMAKE_CURRENT_BINARY_DIR}/HaikuRemoteDesktop.rsrc
+                COMMENT "Writing BFS attributes to screen_server"
+        )
+    endif ()
+elseif (PYTHON3_EXECUTABLE)
+    add_custom_command(TARGET screen_server POST_BUILD
+            COMMAND ${PYTHON3_EXECUTABLE} ${EMBED_RDEF_SCRIPT} $<TARGET_FILE:screen_server> ${SERVER_RDEF}
+            COMMAND ${PYTHON3_EXECUTABLE} ${EMBED_RDEF_SCRIPT} --verify $<TARGET_FILE:screen_server> "application/x-vnd.Haiku-ScreenCaster" ${SERVER_RDEF}
+            COMMENT "Embedding Haiku resources (B_BACKGROUND_APP / Remote Desktop) into screen_server"
     )
 endif ()
 
@@ -163,5 +190,25 @@ target_link_libraries(HaikuRemoteDesktopPreferences
     OpenSSL::Crypto
 )
 target_link_options(HaikuRemoteDesktopPreferences PRIVATE -Wl,-z,relro,-z,now,-z,noexecstack)
+
+if (RC_COMPILER AND XRES_TOOL)
+    add_dependencies(HaikuRemoteDesktopPreferences prefs_rsrc)
+    add_custom_command(TARGET HaikuRemoteDesktopPreferences POST_BUILD
+            COMMAND ${XRES_TOOL} -o $<TARGET_FILE:HaikuRemoteDesktopPreferences> ${CMAKE_CURRENT_BINARY_DIR}/RemoteDesktopPreferences.rsrc
+            COMMENT "Attaching Haiku resources (Remote Desktop icon) to HaikuRemoteDesktopPreferences"
+    )
+    if (RESATTR_TOOL)
+        add_custom_command(TARGET HaikuRemoteDesktopPreferences POST_BUILD
+                COMMAND ${RESATTR_TOOL} -O -o $<TARGET_FILE:HaikuRemoteDesktopPreferences> ${CMAKE_CURRENT_BINARY_DIR}/RemoteDesktopPreferences.rsrc
+                COMMENT "Writing BFS attributes to HaikuRemoteDesktopPreferences"
+        )
+    endif ()
+elseif (PYTHON3_EXECUTABLE)
+    add_custom_command(TARGET HaikuRemoteDesktopPreferences POST_BUILD
+            COMMAND ${PYTHON3_EXECUTABLE} ${EMBED_RDEF_SCRIPT} $<TARGET_FILE:HaikuRemoteDesktopPreferences> ${PREFS_RDEF}
+            COMMAND ${PYTHON3_EXECUTABLE} ${EMBED_RDEF_SCRIPT} --verify $<TARGET_FILE:HaikuRemoteDesktopPreferences> "application/x-vnd.Haiku-RemoteDesktopPreflet" ${PREFS_RDEF}
+            COMMENT "Embedding Haiku resources (Remote Desktop icon) into HaikuRemoteDesktopPreferences"
+    )
+endif ()
 
 

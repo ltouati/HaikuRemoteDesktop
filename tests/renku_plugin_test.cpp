@@ -18,6 +18,7 @@ static void testJsonEscape() {
 
 static void testControlCenterToggleJson() {
     std::string off = RenkuPluginUtils::BuildControlCenterToggleJson(false, 0, 8443, "h264");
+    assert(off.find("\"title\":\"Remote Desktop\"") != std::string::npos);
     assert(off.find("\"kind\":\"toggle\"") != std::string::npos);
     assert(off.find("\"active\":false") != std::string::npos);
     assert(off.find("\"subtitle\":\"Off\"") != std::string::npos);
@@ -47,6 +48,7 @@ static void testCopyUrlAndTodayCards() {
     assert(urlOff.find("\"subtitle\":\"Service stopped\"") != std::string::npos);
 
     std::string todayLive = RenkuPluginUtils::BuildTodayCardJson(true, 1, "https://192.168.86.33:8443", "h264");
+    assert(todayLive.find("\"title\":\"Remote Desktop\"") != std::string::npos);
     assert(todayLive.find("\"surface\":\"today\"") != std::string::npos);
     assert(todayLive.find("\"value_label\":\"1 live\"") != std::string::npos);
     assert(todayLive.find("H264") != std::string::npos);
@@ -57,9 +59,9 @@ static void testCopyUrlAndTodayCards() {
 static void testNotificationCustomizer() {
     std::string input =
         "["
-        "{\"id\":101,\"group\":\"Desktop Sharing\",\"title\":\"Remote session started\",\"content\":\"Browser connected from 192.168.86.10 (1 active).\"},"
-        "{\"id\":102,\"group\":\"Desktop Sharing\",\"title\":\"Login temporarily locked\",\"content\":\"Too many invalid password attempts from 10.0.0.5.\"},"
-        "{\"id\":103,\"group\":\"Desktop Sharing\",\"title\":\"Desktop Sharing\",\"content\":\"File received:\\n/boot/home/Desktop/notes.txt\"},"
+        "{\"id\":101,\"group\":\"Remote Desktop\",\"title\":\"Remote session started\",\"content\":\"Browser connected from 192.168.86.10 (1 active).\"},"
+        "{\"id\":102,\"group\":\"Remote Desktop\",\"title\":\"Login temporarily locked\",\"content\":\"Too many invalid password attempts from 10.0.0.5.\"},"
+        "{\"id\":103,\"group\":\"Remote Desktop\",\"title\":\"Remote Desktop\",\"content\":\"File received:\\n/boot/home/Desktop/notes.txt\"},"
         "{\"id\":104,\"group\":\"Mail\",\"title\":\"Hello\",\"content\":\"Unrelated notification\"}"
         "]";
 
